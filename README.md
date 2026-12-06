@@ -10,6 +10,9 @@ the same source tree builds both games, as two separate apps.
 - **The package for the phone** is on the Releases page of this repository.
 - **No game data is included.** You need your own copy of the game, for example the Steam version
   of Zero Hour (it contains the base game's archives in its `ZH_Generals` folder).
+- **Generals**, the base game, is ported in its own repository,
+  [generals-ubuntu-touch](https://github.com/Jareltis/generals-ubuntu-touch); its package for the phone
+  is released there.
 
 > Not affiliated with or endorsed by Electronic Arts. "Command & Conquer" is a trademark of
 > Electronic Arts Inc. This is a modified version of the program released by EA.
