@@ -1,0 +1,15 @@
+{
+    "name": "zerohour.ggc-port",
+    "title": "Zero Hour (port)",
+    "version": "0.1.0",
+    "description": "Unofficial Ubuntu Touch port of Zero Hour, the 2003 expansion of the real-time strategy game Generals, built from the GPL source code released by Electronic Arts and the GeneralsGameCode community project. Contains no game data: copy the data of your own copy of the game to the phone. Not affiliated with or endorsed by Electronic Arts.",
+    "framework": "ubuntu-touch-24.04-1.x",
+    "architecture": "arm64",
+    "maintainer": "Generals Ubuntu Touch port <noreply@invalid>",
+    "hooks": {
+        "zerohour": {
+            "desktop": "zerohour.desktop",
+            "apparmor": "zerohour.apparmor"
+        }
+    }
+}

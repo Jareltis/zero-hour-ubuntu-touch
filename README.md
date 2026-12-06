@@ -1,12 +1,15 @@
-# Generals on Ubuntu Touch (unofficial port)
+# Zero Hour on Ubuntu Touch (unofficial port)
 
-A personal project: the base game of the real-time strategy game *Generals* (2003) on phones running
-Ubuntu Touch, with touch controls, the phone's on-screen keyboard and LAN play.
+A personal project: *Zero Hour*, the 2003 expansion of the real-time strategy game *Generals*, on
+phones running Ubuntu Touch, with touch controls, the phone's on-screen keyboard and LAN play. It is
+built on the port of the base game ([generals-ubuntu-touch](https://github.com/Jareltis/generals-ubuntu-touch));
+the same source tree builds both games, as two separate apps.
 
-- **Installing, playing, building:** [ubuntu-touch/README.md](ubuntu-touch/README.md)
-  (на русском: [ubuntu-touch/README.ru.md](ubuntu-touch/README.ru.md)).
+- **Installing, playing, building:** [ubuntu-touch/README.md](ubuntu-touch/README.md), section
+  "Zero Hour" (на русском: [ubuntu-touch/README.ru.md](ubuntu-touch/README.ru.md)).
 - **The package for the phone** is on the Releases page of this repository.
-- **No game data is included.** You need your own copy of the game, for example the Steam version.
+- **No game data is included.** You need your own copy of the game, for example the Steam version
+  of Zero Hour (it contains the base game's archives in its `ZH_Generals` folder).
 
 > Not affiliated with or endorsed by Electronic Arts. "Command & Conquer" is a trademark of
 > Electronic Arts Inc. This is a modified version of the program released by EA.

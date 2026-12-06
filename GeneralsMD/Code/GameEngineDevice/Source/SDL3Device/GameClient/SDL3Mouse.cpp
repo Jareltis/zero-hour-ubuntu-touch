@@ -9,6 +9,8 @@
 */
 
 #include "SDL3Device/GameClient/SDL3Mouse.h"
+#include "SDL3Device/GameClient/SDL3TouchControls.h"
+#include "WW3D2/PresentRotation.h"
 
 #if defined(SAGE_USE_SDL3)
 
@@ -269,6 +271,11 @@ void SDL3Mouse::setVisibility(Bool visible)
 	syncSystemCursorVisibility();
 }
 
+Bool SDL3Mouse::isTouchDriven() const
+{
+	return SDL3TouchControls::IsEnabled() ? TRUE : FALSE;
+}
+
 void SDL3Mouse::capture()
 {
 	// TheSuperHackers @bugfix bobtista 27/06/2026 Win32Mouse calls ClipCursor(&windowRect);
@@ -382,6 +389,23 @@ static void MapSDLPointToDisplayPoint(float rawX, float rawY, Uint32 windowID, I
 		return;
 	}
 
+	// TheSuperHackers @feature ubuntu-touch 05/12/2026 With present rotation the game lives in a
+	// landscape logical window drawn rotated into the portrait one: map the point and the window
+	// size into that logical space first (see WW3D2/PresentRotation.h).
+	if (GgcPresentRotation::Active())
+	{
+		float logicalX = rawX;
+		float logicalY = rawY;
+		GgcPresentRotation::ToLogical(rawX, rawY, static_cast<float>(windowWidth), static_cast<float>(windowHeight), logicalX, logicalY);
+		rawX = logicalX;
+		rawY = logicalY;
+		int logicalW = windowWidth;
+		int logicalH = windowHeight;
+		GgcPresentRotation::LogicalSize(windowWidth, windowHeight, logicalW, logicalH);
+		windowWidth = logicalW;
+		windowHeight = logicalH;
+	}
+
 	const Int displayWidth = TheDisplay->getWidth();
 	const Int displayHeight = TheDisplay->getHeight();
 	if (displayWidth <= 0 || displayHeight <= 0)
@@ -420,6 +444,17 @@ static void MapDisplayPointToSDLPoint(Int displayX, Int displayY, float *rawX, f
 		*rawY = static_cast<float>(displayY);
 		return;
 	}
+	// TheSuperHackers @feature ubuntu-touch 05/12/2026 Work in the logical (rotated) window and map
+	// the result back to the physical window at the end.
+	const Int physicalWidth = windowWidth;
+	const Int physicalHeight = windowHeight;
+	{
+		int logicalW = windowWidth;
+		int logicalH = windowHeight;
+		GgcPresentRotation::LogicalSize(physicalWidth, physicalHeight, logicalW, logicalH);
+		windowWidth = logicalW;
+		windowHeight = logicalH;
+	}
 
 	const Int displayWidth = TheDisplay->getWidth();
 	const Int displayHeight = TheDisplay->getHeight();
@@ -440,6 +475,14 @@ static void MapDisplayPointToSDLPoint(Int displayX, Int displayY, float *rawX, f
 
 	*rawX = static_cast<float>(displayX) * static_cast<float>(contentWidth) / static_cast<float>(displayWidth) + static_cast<float>(offsetX);
 	*rawY = static_cast<float>(displayY) * static_cast<float>(contentHeight) / static_cast<float>(displayHeight) + static_cast<float>(offsetY);
+	if (GgcPresentRotation::Active())
+	{
+		float physicalX = *rawX;
+		float physicalY = *rawY;
+		GgcPresentRotation::ToPhysical(*rawX, *rawY, static_cast<float>(physicalWidth), static_cast<float>(physicalHeight), physicalX, physicalY);
+		*rawX = physicalX;
+		*rawY = physicalY;
+	}
 }
 
 void SDL3Mouse::addSDL3MotionEvent(const SDL_MouseMotionEvent &event)
@@ -452,8 +495,20 @@ void SDL3Mouse::addSDL3MotionEvent(const SDL_MouseMotionEvent &event)
 	io.rightEvent = MOUSE_EVENT_NONE;
 	io.middleEvent = MOUSE_EVENT_NONE;
 	MapSDLPointToDisplayPoint(event.x, event.y, event.windowID, &io.pos.x, &io.pos.y);
-	io.deltaPos.x = static_cast<Int>(event.xrel);
-	io.deltaPos.y = static_cast<Int>(event.yrel);
+	{
+		// TheSuperHackers @feature ubuntu-touch 05/12/2026 Rotate relative motion like the position.
+		float deltaX = event.xrel;
+		float deltaY = event.yrel;
+		Int windowWidth = 0;
+		Int windowHeight = 0;
+		if (GgcPresentRotation::Active() && GetSDLWindowSize(GetMouseEventWindow(event.windowID), &windowWidth, &windowHeight))
+		{
+			GgcPresentRotation::DeltaToLogical(event.xrel, event.yrel, static_cast<float>(windowWidth),
+				static_cast<float>(windowHeight), deltaX, deltaY);
+		}
+		io.deltaPos.x = static_cast<Int>(deltaX);
+		io.deltaPos.y = static_cast<Int>(deltaY);
+	}
 	io.wheelPos = 0;
 	io.time = SDL_GetTicks();
 	pushEvent(io);

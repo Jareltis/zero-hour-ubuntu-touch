@@ -41,6 +41,7 @@ public:
 	// (0,0) and edge-scrolled the camera into the map's top-left corner on
 	// loads that drop straight into gameplay with an untouched mouse.
 	virtual void syncPositionToSystemCursor() override;
+	virtual Bool isTouchDriven() const override;
 
 	void addSDL3MotionEvent(const SDL_MouseMotionEvent &event);
 	void addSDL3ButtonEvent(const SDL_MouseButtonEvent &event);

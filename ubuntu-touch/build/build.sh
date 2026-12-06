@@ -1,13 +1,14 @@
 #!/bin/bash
-# Cross-build the base game for Ubuntu Touch (arm64) and stage it: the stripped program plus the
+# Cross-build the game for Ubuntu Touch (arm64) and stage it: the stripped program plus the
 # shared libraries it needs that a phone does not have (SDL3, OpenAL Soft, FFmpeg).
 #
 # Once before:  sudo ./setup-host.sh;  ./build-host-shaderc.sh;  ./build-ffmpeg-aarch64.sh
 #
 # Environment (all optional):
+#   GGC_GAME          generals (the base game, default) or zerohour
 #   GGC_WORK          work directory              (default ~/.cache/generals-ut)
-#   GGC_BUILD_DIR     CMake build directory       (default $GGC_WORK/build-aarch64)
-#   GGC_STAGE_DIR     output                      (default $GGC_WORK/stage)
+#   GGC_BUILD_DIR     CMake build directory       (default $GGC_WORK/build-aarch64, for Zero Hour build-aarch64-zh)
+#   GGC_STAGE_DIR     output                      (default $GGC_WORK/stage, for Zero Hour stage-zh)
 #   GGC_FFMPEG_PREFIX FFmpeg from build-ffmpeg-aarch64.sh (default $GGC_WORK/ffmpeg-aarch64)
 #   GGC_HOST_SHADERC  shaderc from build-host-shaderc.sh  (default $GGC_WORK/host-tools/cmake/bgfx/shaderc)
 #   GGC_JOBS          parallel jobs               (default: number of CPUs)
@@ -15,10 +16,16 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
 WORK=${GGC_WORK:-$HOME/.cache/generals-ut}
-BLD=${GGC_BUILD_DIR:-$WORK/build-aarch64}
-STAGE=${GGC_STAGE_DIR:-$WORK/stage}
+case "${GGC_GAME:-generals}" in
+  generals) TARGET=g_generals; EXE=Generals/generalsv;    GAME_FLAGS="-DRTS_BUILD_GENERALS=ON -DRTS_BUILD_ZEROHOUR=OFF"; SUFFIX="" ;;
+  zerohour) TARGET=z_generals; EXE=GeneralsMD/generalszh; GAME_FLAGS="-DRTS_BUILD_GENERALS=OFF -DRTS_BUILD_ZEROHOUR=ON"; SUFFIX="-zh" ;;
+  *) echo "GGC_GAME must be generals or zerohour"; exit 1 ;;
+esac
+BLD=${GGC_BUILD_DIR:-$WORK/build-aarch64$SUFFIX}
+STAGE=${GGC_STAGE_DIR:-$WORK/stage$SUFFIX}
 FFMPEG=${GGC_FFMPEG_PREFIX:-$WORK/ffmpeg-aarch64}
 SHADERC=${GGC_HOST_SHADERC:-$WORK/host-tools/cmake/bgfx/shaderc}
+PROGRAM=$(basename "$EXE")
 
 [ -x "$SHADERC" ] || { echo "host shaderc not found at $SHADERC: run build-host-shaderc.sh first"; exit 1; }
 [ -f "$FFMPEG/lib/pkgconfig/libavcodec.pc" ] || { echo "FFmpeg not found in $FFMPEG: run build-ffmpeg-aarch64.sh first"; exit 1; }
@@ -29,7 +36,7 @@ if [ ! -f "$BLD/build.ninja" ]; then
     -DCMAKE_TOOLCHAIN_FILE="$HERE/aarch64-toolchain.cmake" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$FFMPEG" \
-    -DRTS_BUILD_GENERALS=ON -DRTS_BUILD_ZEROHOUR=OFF \
+    $GAME_FLAGS \
     -DRTS_BUILD_GENERALS_TOOLS=OFF -DRTS_BUILD_ZEROHOUR_TOOLS=OFF -DRTS_BUILD_CORE_TOOLS=OFF \
     -DRTS_BUILD_OPTION_FFMPEG=ON \
     -DRTS_CRASHDUMP_ENABLE=OFF -DRTS_GAMEMEMORY_ENABLE=OFF \
@@ -40,13 +47,13 @@ if [ ! -f "$BLD/build.ninja" ]; then
     -DSDL_PULSEAUDIO=ON -DSDL_PIPEWIRE=ON -DSDL_ALSA=ON -DSDL_JACK=OFF -DSDL_SNDIO=OFF \
     -DBGFX_WITH_WAYLAND=ON
 fi
-cmake --build "$BLD" --target g_generals -j "${GGC_JOBS:-$(nproc)}"
+cmake --build "$BLD" --target "$TARGET" -j "${GGC_JOBS:-$(nproc)}"
 
 # --- stage ---------------------------------------------------------------------------------------
-BIN="$BLD/Generals/generalsv"
+BIN="$BLD/$EXE"
 rm -rf "$STAGE"; mkdir -p "$STAGE/libs"
 cp "$BIN" "$STAGE/"
-aarch64-linux-gnu-strip --strip-unneeded "$STAGE/generalsv"
+aarch64-linux-gnu-strip --strip-unneeded "$STAGE/$PROGRAM"
 search="$BLD/_deps $FFMPEG/lib"
 # Libraries that Ubuntu 24.04 itself has for arm64 are on the phone too: they are not bundled.
 is_system_library() {
@@ -69,6 +76,6 @@ copy_deps() {
     copy_deps "$STAGE/libs/$lib"
   done
 }
-copy_deps "$STAGE/generalsv"
+copy_deps "$STAGE/$PROGRAM"
 du -sh "$STAGE"
 echo "staged in $STAGE"

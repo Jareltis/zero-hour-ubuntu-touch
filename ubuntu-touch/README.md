@@ -1,7 +1,7 @@
-# Generals on Ubuntu Touch (unofficial port)
+# Generals and Zero Hour on Ubuntu Touch (unofficial port)
 
-A port of the base game of the real-time strategy game *Generals* (2003) to phones running
-Ubuntu Touch. It is built from the source code that Electronic Arts released under the GPL in 2025,
+A port of the real-time strategy game *Generals* (2003) and of its expansion *Zero Hour* to phones
+running Ubuntu Touch: two separate apps, built from the same source tree. It is built from the source code that Electronic Arts released under the GPL in 2025,
 through the community projects [TheSuperHackers/GeneralsGameCode](https://github.com/TheSuperHackers/GeneralsGameCode)
 and [bobtista/GeneralsGameCode](https://github.com/bobtista/GeneralsGameCode) (Linux support with the
 bgfx renderer, SDL3, OpenAL and FFmpeg). The port starts from commit `36bcb4a` of the latter; the Git
@@ -19,11 +19,14 @@ the Steam version); the port reads its data files.
 
 - Tested on a Xiaomi Redmi Note 8 Pro (Mali-G76 GPU) with Ubuntu Touch 24.04-1.6, with the game data
   of the Steam release (version 1.08, English).
-- Base game only, no Zero Hour.
-- Tested: menus, skirmish against the AI, saving and loading, LAN play (see below), switching apps
-  and back. The campaign was not played through.
-- Performance at High detail and the default 67 % render scale: 29.8 frames per second on average
+- Generals, tested: menus, skirmish against the AI, saving and loading, LAN play (see below),
+  switching apps and back. The campaign was not played through.
+  Performance at High detail and the default 67 % render scale: 29.8 frames per second on average
   over a 25-minute skirmish (the game is capped at 30), no throttling.
+- Zero Hour (Steam release 1.04, English), tested: menus, skirmish, Generals' Challenge, buying
+  general's powers, saving and loading, the intro movies, LAN play against a PC, switching apps and
+  back, the start of the first USA campaign mission. Skirmish at High detail: 29.5 fps on average
+  over 8 minutes. The campaign mission is heavier: about 20 fps (see Known limitations).
 
 ## What the port adds
 
@@ -62,7 +65,11 @@ the Steam version); the port reads its data files.
 - Fixes of the engine that also matter elsewhere, among them: models drawn without textures at High
   detail (bgfx renderer), drop-down list entries that could not be selected or were hidden behind
   other parts of a menu, movie sound starting before the picture, Linux fixes of the base game that
-  the fork only had for Zero Hour.
+  the fork only had for Zero Hour; dark squares instead of smoke on OpenGL ES (the renderer's
+  texture arrays had no storage there); a window that was partly see-through (the home screen
+  wallpaper showed through smoke, construction and decals, because the game left alpha below 1 in
+  the window).
+- The intro movies can be skipped with a tap (the original only knew the Esc key).
 
 ## Installing
 
@@ -92,6 +99,21 @@ the Steam version); the port reads its data files.
 3. Start "Generals (port)" from the app drawer. The log of the last run is
    `~/.cache/generals.ggc-port.log`.
 
+### Zero Hour
+
+The same steps with the Zero Hour package (`zerohour.ggc-port`, in the app drawer as
+"Zero Hour (port)"):
+
+1. Copy the files of your copy of Zero Hour (Steam: `steamapps/common/Command & Conquer Generals -
+   Zero Hour`: all `*.big` files, the `Data` folder and the `ZH_Generals` folder, about 2.7 GB) to
+   `~/.local/share/zerohour.ggc-port/`. Zero Hour also needs the archives of the base game; the
+   Steam release has them in its `ZH_Generals` folder. Without that folder the package takes them
+   from the data of the Generals package (`~/.local/share/generals.ggc-port`), if that is there.
+2. Install `zerohour.ggc-port_0.1.0_arm64.click` with the `gdbus` command above (remove it with
+   `--method com.lomiri.click.Remove zerohour.ggc-port`).
+3. The log of the last run is `~/.cache/zerohour.ggc-port.log`; settings and saves are in
+   `~/.local/share/Command and Conquer Generals Zero Hour Data/`.
+
 ## Building
 
 On an Ubuntu 24.04 x86_64 machine (a PC or WSL2), in `ubuntu-touch/build`:
@@ -102,10 +124,12 @@ sudo ./setup-host.sh          # cross compiler and arm64 libraries (changes the 
 ./build-ffmpeg-aarch64.sh     # a minimal LGPL FFmpeg for the phone
 ./build.sh                    # the game; staged in ~/.cache/generals-ut/stage
 ./make-click.sh               # the click package, in ~/.cache/generals-ut
+GGC_GAME=zerohour ./build.sh        # Zero Hour; staged in ~/.cache/generals-ut/stage-zh
+GGC_GAME=zerohour ./make-click.sh   # its click package
 ```
 
 The scripts take their directories from environment variables (`GGC_WORK`, `GGC_BUILD_DIR`, ...),
-see their headers.
+see their headers. The package files are in `click/` (Generals) and `click-zh/` (Zero Hour).
 
 ## Settings
 
@@ -148,7 +172,10 @@ about 28-29 fps, 100 % about 20 fps (GPU-bound); 67 % is the default.
 
 ## Known limitations
 
-- Zero Hour: the engine builds, but the touch layer, rotation and render scale are not ported to it.
+- Zero Hour campaign: the first USA mission runs at about 20 fps even at Low detail. The scene has
+  about three times the draw calls of a skirmish, and on this phone the cost of each draw call
+  limits the frame rate (a lower render scale does not help). The main menu at High detail is slow
+  as well (10-17 fps), because of the busy naval battle behind it.
 - No chat input during a match on a touchscreen.
 - The frame rate stays at the game's 30; more was not tried.
 - Compiled shaders are not cached between runs: every start spends about four seconds compiling
@@ -161,7 +188,8 @@ about 28-29 fps, 100 % about 20 fps (GPU-bound); 67 % is the default.
 - `tools/fake_maliit.py`: a stand-in for the Maliit server, to test the on-screen keyboard on a
   desktop (`MALIIT_SERVER_ADDRESS`).
 - `tools/make-icon.py`: makes the launcher icon from the game's own icon
-  (`Generals/Code/Main/Generals.ico`, part of the source code that Electronic Arts released).
+  (`Generals/Code/Main/Generals.ico`, for Zero Hour `GeneralsMD/Code/Main/Generals.ico`; both are part
+  of the source code that Electronic Arts released).
 
 ## Credits
 

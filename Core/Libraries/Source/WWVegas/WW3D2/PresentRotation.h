@@ -39,8 +39,8 @@
 // Header-only so the renderer backend, the display and the SDL3 platform layer can use it without a
 // new link dependency.
 //
-// The platform layer has to send its input through the same transform. So far only the base game's
-// SDL3 layer does (mouse mapping, touch controls): Zero Hour builds ignore both variables.
+// The platform layer has to send its input through the same transform: the SDL3 layers of both games
+// do (mouse mapping, touch controls).
 
 #pragma once
 
@@ -59,9 +59,6 @@ namespace GgcPresentRotation
 	/// Configured mode: MODE_OFF, a fixed 90 / 270, or MODE_AUTO_90 / MODE_AUTO_270.
 	inline int Mode()
 	{
-#if RTS_ZEROHOUR
-		return MODE_OFF; // no input mapping in the Zero Hour SDL3 layer yet, see above
-#endif
 		static int s_mode = 1; // 1 = not read yet
 		if (s_mode == 1)
 		{
@@ -104,9 +101,6 @@ namespace GgcPresentRotation
 
 	inline float Scale()
 	{
-#if RTS_ZEROHOUR
-		return 1.0f; // see Mode()
-#endif
 		static float s_scale = -1.0f;
 		if (s_scale < 0.0f)
 		{

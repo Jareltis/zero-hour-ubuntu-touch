@@ -195,9 +195,15 @@ if(SAGE_USE_SDL3)
         Include/SDL3GameEngine.h
         Include/SDL3Device/GameClient/SDL3Keyboard.h
         Include/SDL3Device/GameClient/SDL3Mouse.h
+        Include/SDL3Device/GameClient/SDL3TouchControls.h
+        Include/SDL3Device/GameClient/SDL3CpuAffinity.h
+        Include/SDL3Device/GameClient/SDL3ScreenKeyboard.h
+        Source/SDL3Device/GameClient/SDL3CpuAffinity.cpp
+        Source/SDL3Device/GameClient/SDL3ScreenKeyboard.cpp
         Source/SDL3GameEngine.cpp
         Source/SDL3Device/GameClient/SDL3Keyboard.cpp
         Source/SDL3Device/GameClient/SDL3Mouse.cpp
+        Source/SDL3Device/GameClient/SDL3TouchControls.cpp
     )
 endif()
 

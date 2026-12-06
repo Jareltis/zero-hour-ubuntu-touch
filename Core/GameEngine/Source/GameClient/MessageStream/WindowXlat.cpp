@@ -260,6 +260,13 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 		// ------------------------------------------------------------------------
 		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP:
 		{
+			// TheSuperHackers @feature ubuntu-touch 06/12/2026 A touchscreen has no ESC key: in touch mode
+			// a tap skips the current stage of the startup intro (logo and sizzle movies) the way ESC does.
+			// Only the intro: other movies keep playing, as a tap is a normal click there.
+			if( TheMouse && TheMouse->isTouchDriven() && TheGameClient && TheGameClient->skipCurrentIntroStage() )
+			{
+				return DESTROY_MESSAGE;
+			}
 			if( TheInGameUI && TheInGameUI->isPlacementAnchored() )
 			{
 				//If we release the button outside

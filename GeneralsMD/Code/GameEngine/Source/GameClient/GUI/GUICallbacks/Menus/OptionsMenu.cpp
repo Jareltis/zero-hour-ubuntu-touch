@@ -32,6 +32,8 @@
 
 #include "gamespy/ghttp/ghttp.h"
 
+#include "WW3D2/PresentRotation.h"
+
 #include "Common/AudioAffect.h"
 #include "Common/AudioSettings.h"
 #include "Common/GameAudio.h"
@@ -215,6 +217,494 @@ WindowLayout *OptionsLayout = nullptr;
 
 static OptionPreferences *pref = nullptr;
 
+// TheSuperHackers @feature ubuntu-touch 06/12/2026 Touch options, and an options menu that scrolls.
+//
+// On a touchscreen the menu gets a block of its own for the touch controls, TOUCH OPTIONS, below the
+// network block, which stays as it is. The block is built at run time from copies of the menu's own
+// windows (nothing is loaded from data files): the block frame, its heading and underline, labels,
+// buttons and check boxes. A value is picked with two buttons around it ("<" 150% ">"): no list to aim
+// at with a finger. The menu is then taller than the screen and scrolls like a long page: drag it
+// with one finger where there is no control, with two fingers anywhere, or turn the mouse wheel. A bar
+// at the right edge of the screen shows where you are, and an open drop-down list is kept on screen.
+//   TouchCameraInertia, TouchCameraRotate, TouchPanSpeed  read by the touch layer (SDL3TouchControls)
+//   TouchRenderScale                                      read by the launcher script at the next start
+#if !defined(_WIN32)
+extern void GgcTouchSettingsChanged(); // SDL3TouchControls.cpp
+#endif
+static Bool s_touchOptions = FALSE;
+static GameWindow *s_touchBlock = nullptr;
+static GameWindow *checkTouchGlide = nullptr;
+static GameWindow *checkTouchRotate = nullptr;
+static const Int s_touchPanSpeeds[] = { 100, 150, 200, 300 };
+static const Int s_touchRenderScales[] = { 50, 60, 67, 75, 100 };
+static const Int s_touchDefaultPanSpeed = 100;
+static const Int s_touchDefaultRenderScale = 67;
+
+// A value picked with two buttons around it
+struct TouchStepper
+{
+	GameWindow *less;
+	GameWindow *more;
+	GameWindow *value;
+	const Int *values;
+	Int count;
+	Int index;
+};
+static TouchStepper s_panStepper = { nullptr, nullptr, nullptr, s_touchPanSpeeds, (Int)ARRAY_SIZE( s_touchPanSpeeds ), 0 };
+static TouchStepper s_scaleStepper = { nullptr, nullptr, nullptr, s_touchRenderScales, (Int)ARRAY_SIZE( s_touchRenderScales ), 0 };
+
+// The page that scrolls
+static GameWindow *s_scrollPage = nullptr;               ///< OptionsMenuParent: moved up and down
+static GameWindow *s_scrollBackground = nullptr;         ///< the full-screen window behind it: draws the bar
+static GameWinDrawFunc s_scrollBackgroundDraw = nullptr; ///< its own draw function
+static Int s_scrollPageX = 0;
+static Int s_scrollPageY = 0;       ///< page position without scrolling
+static Int s_scrollMax = 0;         ///< how far the page can move up
+static Int s_scrollOffset = 0;
+static Bool s_scrollLocked = FALSE; ///< the advanced display options are open over the page
+static Bool s_scrollDragging = FALSE;
+static Int s_scrollDragStartY = 0;
+static Int s_scrollDragStartOffset = 0;
+static const Int kTouchScrollWheelStep = 40; ///< display pixels per wheel notch: the touch layer sends one per 40 pixels of finger travel
+
+static void setTouchStepperIndex( TouchStepper &stepper, Int index )
+{
+	if( index >= stepper.count )
+		index = stepper.count - 1;
+	if( index < 0 )
+		index = 0;
+	stepper.index = index;
+	if( stepper.value )
+	{
+		UnicodeString text;
+		text.format( L"%d%%", stepper.values[ index ] );
+		GadgetStaticTextSetText( stepper.value, text );
+	}
+	if( stepper.less )
+		stepper.less->winEnable( index > 0 );
+	if( stepper.more )
+		stepper.more->winEnable( index < stepper.count - 1 );
+}
+
+static void setTouchStepperValue( TouchStepper &stepper, Int value )
+{
+	Int best = 0;
+	for( Int i = 0; i < stepper.count; ++i )
+	{
+		if( abs( stepper.values[ i ] - value ) < abs( stepper.values[ best ] - value ) )
+			best = i;
+	}
+	setTouchStepperIndex( stepper, best );
+}
+
+static Int touchStepperValue( const TouchStepper &stepper )
+{
+	return stepper.values[ ( stepper.index >= 0 && stepper.index < stepper.count ) ? stepper.index : 0 ];
+}
+
+// A press on one of the stepper buttons
+static Bool handleTouchStepperButton( GameWindow *control )
+{
+	TouchStepper *steppers[] = { &s_panStepper, &s_scaleStepper };
+	for( TouchStepper *stepper : steppers )
+	{
+		if( control != nullptr && control == stepper->less )
+		{
+			setTouchStepperIndex( *stepper, stepper->index - 1 );
+			return TRUE;
+		}
+		if( control != nullptr && control == stepper->more )
+		{
+			setTouchStepperIndex( *stepper, stepper->index + 1 );
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+// A tooltip for a gadget and the windows it is made of: the cursor rests on whichever was tapped last.
+static void setTouchTooltip( GameWindow *window, const WideChar *text )
+{
+	if( window == nullptr )
+		return;
+	window->winGetInstanceData()->m_tooltipString.clear();
+	window->winSetTooltip( UnicodeString( text ) );
+	for( GameWindow *child = window->winGetChild(); child; child = child->winGetNext() )
+		setTouchTooltip( child, text );
+}
+
+// Where a window is relative to another one, whatever their parents
+static void touchRectIn( GameWindow *window, GameWindow *origin, Int *x, Int *y, Int *width, Int *height )
+{
+	Int originX = 0, originY = 0;
+	origin->winGetScreenPosition( &originX, &originY );
+	window->winGetScreenPosition( x, y );
+	*x -= originX;
+	*y -= originY;
+	window->winGetSize( width, height );
+}
+
+// The copies below take over the instance data of a window of this menu (winCreate copies it), so they
+// look the same. Each gets an id of its own, or a lookup by id could find the copy instead of the
+// original (the copy of the NAT refresh button would refresh the NAT), and each is enabled: during a
+// game the menu disables its network controls, the touch options stay available.
+static UnsignedInt touchCopyStatus( GameWindow *lookAlike )
+{
+	UnsignedInt status = lookAlike->winGetStatus();
+	BitClear( status, WIN_STATUS_HIDDEN );
+	BitSet( status, WIN_STATUS_ENABLED );
+	return status;
+}
+
+// A block frame or a line of this menu: same look, nothing inside
+static GameWindow *makeTouchFrame( GameWindow *lookAlike, GameWindow *parent, Int x, Int y, Int width, Int height, const char *name )
+{
+	if( lookAlike == nullptr || parent == nullptr )
+		return nullptr;
+	GameWindow *frame = TheWindowManager->winCreate( parent, touchCopyStatus( lookAlike ), x, y, width, height,
+																									 lookAlike->winGetSystemFunc(), lookAlike->winGetInstanceData() );
+	if( frame == nullptr )
+		return nullptr;
+	frame->winSetDrawFunc( lookAlike->winGetDrawFunc() );
+	frame->winSetInputFunc( lookAlike->winGetInputFunc() );
+	frame->winSetWindowId( TheNameKeyGenerator->nameToKey( name ) );
+	return frame;
+}
+
+static GameWindow *makeTouchText( GameWindow *lookAlike, GameWindow *parent, Int x, Int y, Int width, Int height,
+																	const char *name, const UnicodeString &text, Bool centered )
+{
+	if( lookAlike == nullptr || parent == nullptr || lookAlike->winGetUserData() == nullptr )
+		return nullptr;
+	TextData textData = *(TextData *)lookAlike->winGetUserData();
+	if( centered )
+		textData.centered = TRUE;
+	GameWindow *label = TheWindowManager->gogoGadgetStaticText( parent, touchCopyStatus( lookAlike ), x, y, width, height,
+																															lookAlike->winGetInstanceData(), &textData, lookAlike->winGetFont(), FALSE );
+	if( label == nullptr )
+		return nullptr;
+	label->winSetWindowId( TheNameKeyGenerator->nameToKey( name ) );
+	GadgetStaticTextSetText( label, text );
+	return label;
+}
+
+static GameWindow *makeTouchButton( GameWindow *lookAlike, GameWindow *parent, Int x, Int y, Int width, Int height,
+																		const char *name, const UnicodeString &text )
+{
+	if( lookAlike == nullptr || parent == nullptr )
+		return nullptr;
+	GameWindow *button = TheWindowManager->gogoGadgetPushButton( parent, touchCopyStatus( lookAlike ), x, y, width, height,
+																															 lookAlike->winGetInstanceData(), lookAlike->winGetFont(), FALSE );
+	if( button == nullptr )
+		return nullptr;
+	button->winSetWindowId( TheNameKeyGenerator->nameToKey( name ) );
+	GadgetButtonSetText( button, text );
+	return button;
+}
+
+static GameWindow *makeTouchCheckBox( GameWindow *lookAlike, GameWindow *parent, Int x, Int y, Int width, Int height,
+																			const char *name, const WideChar *text )
+{
+	if( lookAlike == nullptr || parent == nullptr )
+		return nullptr;
+	GameWindow *box = TheWindowManager->gogoGadgetCheckbox( parent, touchCopyStatus( lookAlike ), x, y, width, height,
+																													lookAlike->winGetInstanceData(), lookAlike->winGetFont(), FALSE );
+	if( box == nullptr )
+		return nullptr;
+	box->winSetWindowId( TheNameKeyGenerator->nameToKey( name ) );
+	GadgetCheckBoxSetText( box, UnicodeString( text ) );
+	return box;
+}
+
+// "<" value ">" in the place of a combo box of the network block
+static void makeTouchStepper( TouchStepper &stepper, GameWindow *buttonLook, GameWindow *textLook, GameWindow *parent,
+															Int x, Int y, Int width, Int height, const char *name )
+{
+	const Int buttonWidth = width * 3 / 10;
+	AsciiString id;
+	id.format( "OptionsMenu.wnd:ButtonTouch%sLess", name );
+	stepper.less = makeTouchButton( buttonLook, parent, x, y, buttonWidth, height, id.str(), UnicodeString( L"<" ) );
+	id.format( "OptionsMenu.wnd:StaticTextTouch%s", name );
+	stepper.value = makeTouchText( textLook, parent, x + buttonWidth, y, width - 2 * buttonWidth, height, id.str(), UnicodeString::TheEmptyString, TRUE );
+	id.format( "OptionsMenu.wnd:ButtonTouch%sMore", name );
+	stepper.more = makeTouchButton( buttonLook, parent, x + width - buttonWidth, y, buttonWidth, height, id.str(), UnicodeString( L">" ) );
+}
+
+static void touchScrollTo( Int offset )
+{
+	if( s_scrollPage == nullptr )
+		return;
+	if( offset > s_scrollMax )
+		offset = s_scrollMax;
+	if( offset < 0 )
+		offset = 0;
+	if( offset == s_scrollOffset )
+		return;
+	s_scrollOffset = offset;
+	s_scrollPage->winSetPosition( s_scrollPageX, s_scrollPageY - offset );
+}
+
+// Draws the window behind the menu, then the scroll bar at the right edge of the screen. It is the one
+// thing drawn every frame while the menu is open, so it also keeps an open drop-down list on the
+// screen (the shell does not update this menu every frame).
+static void touchScrollBackgroundDraw( GameWindow *window, WinInstanceData *instData )
+{
+	if( s_scrollBackgroundDraw )
+		s_scrollBackgroundDraw( window, instData );
+	if( window != s_scrollBackground || s_scrollPage == nullptr || s_scrollMax <= 0 || s_scrollLocked || TheDisplay == nullptr )
+		return;
+
+	const Int screenWidth = (Int)TheDisplay->getWidth();
+	const Int screenHeight = (Int)TheDisplay->getHeight();
+	GameWindow *open = TheWindowManager->winGetLoneWindow();
+	if( open != nullptr && s_scrollPage->winIsChild( open ) )
+	{
+		Int x = 0, y = 0, width = 0, height = 0;
+		open->winGetScreenPosition( &x, &y );
+		open->winGetSize( &width, &height );
+		const Int overflow = y + height + s_scrollPageY - screenHeight;
+		if( overflow > 0 )
+			touchScrollTo( s_scrollOffset + overflow );
+	}
+
+	const Int barWidth = MAX( 3, screenWidth / 300 );
+	const Int barX = screenWidth - barWidth - MAX( 2, screenWidth / 300 );
+	const Int trackTop = screenHeight / 20;
+	const Int trackHeight = screenHeight - 2 * trackTop;
+	Int thumbHeight = trackHeight * screenHeight / ( screenHeight + s_scrollMax );
+	if( thumbHeight < 3 * barWidth )
+		thumbHeight = 3 * barWidth;
+	const Int thumbY = trackTop + ( trackHeight - thumbHeight ) * s_scrollOffset / s_scrollMax;
+	// the gold of the menu's headings and lines
+	TheDisplay->drawFillRect( barX, trackTop, barWidth, trackHeight, GameMakeColor( 255, 190, 1, 45 ) );
+	TheDisplay->drawFillRect( barX, thumbY, barWidth, thumbHeight, GameMakeColor( 255, 190, 1, 220 ) );
+}
+
+// Mouse wheel and drags that no control of the menu took: they scroll the page
+static Bool handleTouchScrollInput( UnsignedInt msg, WindowMsgData mData1 )
+{
+	if( s_scrollPage == nullptr || s_scrollMax <= 0 || s_scrollLocked )
+		return FALSE;
+	const Int mouseY = (Int)HILONGTOSHORT( mData1 );
+	switch( msg )
+	{
+		case GWM_WHEEL_UP:
+			touchScrollTo( s_scrollOffset - kTouchScrollWheelStep );
+			return TRUE;
+		case GWM_WHEEL_DOWN:
+			touchScrollTo( s_scrollOffset + kTouchScrollWheelStep );
+			return TRUE;
+		case GWM_LEFT_DOWN:
+			s_scrollDragging = TRUE;
+			s_scrollDragStartY = mouseY;
+			s_scrollDragStartOffset = s_scrollOffset;
+			return TRUE;
+		case GWM_LEFT_DRAG:
+			if( !s_scrollDragging )
+				return FALSE;
+			touchScrollTo( s_scrollDragStartOffset + ( s_scrollDragStartY - mouseY ) );
+			return TRUE;
+		case GWM_LEFT_UP:
+			if( !s_scrollDragging )
+				return FALSE;
+			s_scrollDragging = FALSE;
+			return TRUE;
+		default:
+			return FALSE;
+	}
+}
+
+// The advanced display options open over the page and used to cover the buttons at its bottom, which
+// are further down now: while they are open the page goes back to the top and stays there, and the
+// touch block, which would show below them, is hidden.
+static void lockTouchScroll( Bool lock )
+{
+	if( !s_touchOptions )
+		return;
+	if( lock )
+		touchScrollTo( 0 );
+	s_scrollLocked = lock;
+	s_scrollDragging = FALSE;
+	if( s_touchBlock )
+		s_touchBlock->winHide( lock );
+}
+
+// Forget the windows of the menu. windowsAlive: they still exist (the menu is closing), so the window
+// behind the menu gets its own draw function back; otherwise they are gone and are left alone.
+static void forgetTouchOptions( Bool windowsAlive )
+{
+	if( windowsAlive && s_scrollBackground != nullptr && s_scrollBackgroundDraw != nullptr )
+		s_scrollBackground->winSetDrawFunc( s_scrollBackgroundDraw );
+	s_touchOptions = FALSE;
+	s_touchBlock = nullptr;
+	checkTouchGlide = nullptr;
+	checkTouchRotate = nullptr;
+	s_panStepper.less = s_panStepper.more = s_panStepper.value = nullptr;
+	s_scaleStepper.less = s_scaleStepper.more = s_scaleStepper.value = nullptr;
+	s_scrollPage = nullptr;
+	s_scrollBackground = nullptr;
+	s_scrollBackgroundDraw = nullptr;
+	s_scrollMax = 0;
+	s_scrollOffset = 0;
+	s_scrollLocked = FALSE;
+	s_scrollDragging = FALSE;
+}
+
+static GameWindow *findTouchWindow( const char *name )
+{
+	return TheWindowManager->winGetWindowFromId( nullptr, TheNameKeyGenerator->nameToKey( name ) );
+}
+
+static void loadTouchValues()
+{
+	if( pref == nullptr )
+		return;
+	setTouchStepperValue( s_panStepper, pref->getInt( "TouchPanSpeed", s_touchDefaultPanSpeed ) );
+	const Int currentScale = (Int)( GgcPresentRotation::Scale() * 100.0f + 0.5f );
+	setTouchStepperValue( s_scaleStepper, pref->getInt( "TouchRenderScale", currentScale ) );
+	if( checkTouchGlide )
+		GadgetCheckBoxSetChecked( checkTouchGlide, pref->getBool( "TouchCameraInertia", TRUE ) );
+	if( checkTouchRotate )
+		GadgetCheckBoxSetChecked( checkTouchRotate, pref->getBool( "TouchCameraRotate", FALSE ) );
+}
+
+static void initTouchOptions()
+{
+	if( s_touchOptions && s_touchBlock != nullptr && findTouchWindow( "OptionsMenu.wnd:TouchParent" ) == s_touchBlock )
+	{
+		// the init of the menu ran again on the same windows: they are set up already
+		loadTouchValues();
+		return;
+	}
+	forgetTouchOptions( FALSE );
+	if( TheMouse == nullptr || !TheMouse->isTouchDriven() || TheDisplay == nullptr )
+		return;
+
+	GameWindow *page = findTouchWindow( "OptionsMenu.wnd:OptionsMenuParent" );
+	GameWindow *networkParent = findTouchWindow( "OptionsMenu.wnd:NetworkParent" );
+	GameWindow *panel = networkParent ? networkParent->winGetParent() : nullptr;
+	GameWindow *labelOnline = findTouchWindow( "OptionsMenu.wnd:StaticTextOnlineIpAddresses" );
+	GameWindow *labelLan = findTouchWindow( "OptionsMenu.wnd:StaticTextLANIpAddresses" );
+	GameWindow *labelFirewall = findTouchWindow( "OptionsMenu.wnd:StaticTextFirewallPortOverride" );
+	GameWindow *entryFirewall = findTouchWindow( "OptionsMenu.wnd:TextEntryFirewallPortOverride" );
+	GameWindow *labelProxy = findTouchWindow( "OptionsMenu.wnd:StaticTextHTTPProxy" );
+	GameWindow *underline = findTouchWindow( "OptionsMenu.wnd:Line4" );
+	GameWindow *buttonDefaults = findTouchWindow( "OptionsMenu.wnd:ButtonDefaults" );
+	// the heading of the network block
+	GameWindow *heading = nullptr;
+	const UnicodeString networkTitle = TheGameText->fetch( "GUI:NetworkOptions" );
+	GameWindow *headingParents[] = { networkParent, panel };
+	for( GameWindow *headingParent : headingParents )
+	{
+		for( GameWindow *child = headingParent ? headingParent->winGetChild() : nullptr; child && heading == nullptr; child = child->winGetNext() )
+		{
+			if( BitIsSet( child->winGetStyle(), GWS_STATIC_TEXT ) && GadgetStaticTextGetText( child ) == networkTitle )
+				heading = child;
+		}
+	}
+	if( page == nullptr || panel == nullptr || page != panel->winGetParent() || page->winGetParent() == nullptr
+			|| labelOnline == nullptr || labelLan == nullptr || labelFirewall == nullptr || entryFirewall == nullptr
+			|| labelProxy == nullptr || underline == nullptr || buttonDefaults == nullptr || buttonDefaults->winGetParent() != panel
+			|| heading == nullptr || comboBoxOnlineIP == nullptr || comboBoxLANIP == nullptr || buttonFirewallRefresh == nullptr
+			|| checkAlternateMouse == nullptr || checkAlternateMouse->winGetParent() == nullptr )
+		return;
+
+	// --- room below the network block: what is below it moves down by one block -----------------
+	Int netX = 0, netY = 0, netWidth = 0, netHeight = 0;
+	networkParent->winGetPosition( &netX, &netY );
+	networkParent->winGetSize( &netWidth, &netHeight );
+	Int x = 0, y = 0, width = 0, height = 0;
+	touchRectIn( buttonDefaults, networkParent, &x, &y, &width, &height );
+	const Int gap = MAX( 0, y - netHeight );
+	const Int shift = netHeight + gap;
+	for( GameWindow *child = panel->winGetChild(); child; child = child->winGetNext() )
+	{
+		if( child == networkParent )
+			continue;
+		touchRectIn( child, networkParent, &x, &y, &width, &height );
+		if( y >= netHeight )
+		{
+			child->winGetPosition( &x, &y );
+			child->winSetPosition( x, y + shift );
+		}
+	}
+	panel->winGetSize( &width, &height );
+	panel->winSetSize( width, height + shift );
+	page->winGetSize( &width, &height );
+	page->winSetSize( width, height + shift );
+
+	// --- the block, laid out like the network block ----------------------------------------------
+	GameWindow *block = makeTouchFrame( networkParent, panel, netX, netY + shift, netWidth, netHeight, "OptionsMenu.wnd:TouchParent" );
+	if( block == nullptr )
+		return;
+	// behind its siblings: the lists of the network block's combo boxes and the advanced display
+	// options open over it
+	TheWindowManager->unlinkChildWindow( block );
+	TheWindowManager->addWindowToParentAtEnd( block, panel );
+	s_touchBlock = block;
+
+	touchRectIn( heading, networkParent, &x, &y, &width, &height );
+	makeTouchText( heading, block, x, y, width, height, "OptionsMenu.wnd:StaticTextTouchTitle", UnicodeString( L"TOUCH OPTIONS" ), FALSE );
+	touchRectIn( underline, networkParent, &x, &y, &width, &height );
+	makeTouchFrame( underline, block, x, y, width, height, "OptionsMenu.wnd:TouchLine" );
+
+	// row 1: pan speed and render scale, where the network block has its two IP addresses
+	touchRectIn( labelOnline, networkParent, &x, &y, &width, &height );
+	makeTouchText( labelOnline, block, x, y, width, height, "OptionsMenu.wnd:StaticTextTouchPanLabel", UnicodeString( L"Pan speed:" ), FALSE );
+	touchRectIn( comboBoxOnlineIP, networkParent, &x, &y, &width, &height );
+	makeTouchStepper( s_panStepper, buttonFirewallRefresh, labelOnline, block, x, y, width, height, "Pan" );
+	touchRectIn( labelLan, networkParent, &x, &y, &width, &height );
+	makeTouchText( labelLan, block, x, y, width, height, "OptionsMenu.wnd:StaticTextTouchScaleLabel", UnicodeString( L"Scale*:" ), FALSE );
+	touchRectIn( comboBoxLANIP, networkParent, &x, &y, &width, &height );
+	makeTouchStepper( s_scaleStepper, buttonFirewallRefresh, labelOnline, block, x, y, width, height, "Scale" );
+
+	// row 2: the check boxes, in the row of the firewall port, indented like the one they copy
+	Int labelX = 0, labelY = 0, entryX = 0, entryY = 0, entryWidth = 0, entryHeight = 0, buttonX = 0, buttonY = 0;
+	touchRectIn( labelFirewall, networkParent, &labelX, &labelY, &width, &height );
+	touchRectIn( entryFirewall, networkParent, &entryX, &entryY, &entryWidth, &entryHeight );
+	touchRectIn( buttonFirewallRefresh, networkParent, &buttonX, &buttonY, &width, &height );
+	Int indent = 0, boxWidth = 0, boxHeight = 0;
+	touchRectIn( checkAlternateMouse, checkAlternateMouse->winGetParent(), &indent, &y, &boxWidth, &boxHeight );
+	indent = MAX( 0, MIN( indent, netWidth / 10 ) );
+	checkTouchGlide = makeTouchCheckBox( checkAlternateMouse, block, labelX + indent, labelY, MAX( entryX + entryWidth - labelX - indent, 1 ), boxHeight,
+																			 "OptionsMenu.wnd:CheckTouchGlide", L"Glide after a swipe" );
+	checkTouchRotate = makeTouchCheckBox( checkAlternateMouse, block, buttonX, labelY, MAX( netWidth - buttonX - indent / 2, 1 ), boxHeight,
+																				"OptionsMenu.wnd:CheckTouchRotate", L"Twist to rotate" );
+
+	// row 3: the note for the asterisk, in the row of the HTTP proxy (which this menu never shows)
+	touchRectIn( labelProxy, networkParent, &x, &y, &width, &height );
+	makeTouchText( labelOnline, block, x, y, MAX( netWidth - x, 1 ), height, "OptionsMenu.wnd:StaticTextTouchNote",
+								 UnicodeString( L"* scale: takes effect the next time the game starts" ), FALSE );
+
+	// --- values --------------------------------------------------------------------------------------
+	loadTouchValues();
+	const WideChar *panTip = L"How far the map moves when you drag it with two fingers. At 100% the ground stays under your fingers.";
+	const WideChar *scaleTip = L"Resolution of the picture, in percent of the screen. Lower is faster. Takes effect the next time the game starts.";
+	setTouchTooltip( s_panStepper.less, panTip );
+	setTouchTooltip( s_panStepper.value, panTip );
+	setTouchTooltip( s_panStepper.more, panTip );
+	setTouchTooltip( s_scaleStepper.less, scaleTip );
+	setTouchTooltip( s_scaleStepper.value, scaleTip );
+	setTouchTooltip( s_scaleStepper.more, scaleTip );
+	setTouchTooltip( checkTouchGlide, L"The map keeps moving after a fast two-finger swipe. Touch the screen to stop it." );
+	setTouchTooltip( checkTouchRotate, L"Turn the camera by twisting two fingers. A double tap with two fingers brings the default view back." );
+	s_touchOptions = TRUE;
+
+	// --- the page scrolls when it is taller than the screen ------------------------------------------
+	page->winGetPosition( &s_scrollPageX, &s_scrollPageY );
+	page->winGetSize( &width, &height );
+	// as much room below the page as there is above it
+	s_scrollMax = MAX( 0, s_scrollPageY + height + s_scrollPageY - (Int)TheDisplay->getHeight() );
+	s_scrollOffset = 0;
+	s_scrollPage = page;
+	if( s_scrollMax > 0 )
+	{
+		s_scrollBackground = page->winGetParent();
+		s_scrollBackgroundDraw = s_scrollBackground->winGetDrawFunc();
+		s_scrollBackground->winSetDrawFunc( touchScrollBackgroundDraw );
+	}
+}
+
 static void setDefaults()
 {
 	constexpr const Bool ModifyDisplaySettings = FALSE;
@@ -263,6 +753,16 @@ static void setDefaults()
 	GadgetCheckBoxSetChecked(checkAlternateMouse, FALSE);
 	GadgetCheckBoxSetChecked(checkRetaliation, TRUE );
 	GadgetCheckBoxSetChecked( checkDoubleClickAttackMove, FALSE );
+
+	if( s_touchOptions )
+	{
+		if( checkTouchGlide )
+			GadgetCheckBoxSetChecked( checkTouchGlide, TRUE );
+		if( checkTouchRotate )
+			GadgetCheckBoxSetChecked( checkTouchRotate, FALSE );
+		setTouchStepperValue( s_panStepper, s_touchDefaultPanSpeed );
+		setTouchStepperValue( s_scaleStepper, s_touchDefaultRenderScale );
+	}
 
 	//-------------------------------------------------------------------------------------------------
 //	// scroll speed val
@@ -479,6 +979,17 @@ static void saveOptions()
 
 	//-------------------------------------------------------------------------------------------------
 	// IP address
+	if( s_touchOptions )
+	{
+		// the touch block, see initTouchOptions
+		AsciiString value;
+		(*pref)["TouchCameraInertia"] = ( checkTouchGlide == nullptr || GadgetCheckBoxIsChecked( checkTouchGlide ) ) ? "yes" : "no";
+		(*pref)["TouchCameraRotate"] = ( checkTouchRotate != nullptr && GadgetCheckBoxIsChecked( checkTouchRotate ) ) ? "yes" : "no";
+		value.format( "%d", touchStepperValue( s_panStepper ) );
+		(*pref)["TouchPanSpeed"] = value;
+		value.format( "%d", touchStepperValue( s_scaleStepper ) );
+		(*pref)["TouchRenderScale"] = value;
+	}
 	if (comboBoxLANIP && comboBoxLANIP->winGetEnabled())
 	{
 		UnsignedInt ip;
@@ -903,11 +1414,13 @@ static void DestroyOptionsLayout() {
 static void showAdvancedOptions()
 {
 	WinAdvancedDisplay->winHide(FALSE);
+	lockTouchScroll(TRUE);
 }
 
 static void acceptAdvancedOptions()
 {
 	WinAdvancedDisplay->winHide(TRUE);
+	lockTouchScroll(FALSE);
 }
 
 static void cancelAdvancedOptions()
@@ -916,6 +1429,7 @@ static void cancelAdvancedOptions()
 	GadgetComboBoxSetSelectedPos(comboBoxDetail, (Int)TheGameLODManager->getStaticLODLevel());
 
 	WinAdvancedDisplay->winHide(TRUE);
+	lockTouchScroll(FALSE);
 }
 
 // TheSuperHackers @tweak Now prints additional version information in the version label.
@@ -1247,6 +1761,14 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 
 	GadgetComboBoxSetSelectedPos( comboBoxResolution, selectedResIndex );
 
+	// TheSuperHackers @bugfix ubuntu-touch 05/12/2026 With a present transform (phones) the resolution
+	// is the logical size of the shell's window and cannot be changed (see W3DDisplay::setDisplayMode),
+	// so show it but do not offer a choice.
+	if( comboBoxResolution && GgcPresentRotation::Active() )
+	{
+		comboBoxResolution->winEnable(FALSE);
+	}
+
 	// set the display detail
 	// TheSuperHackers @tweak xezon 24/09/2025 The Detail Combo Box now has the same value order as StaticGameLODLevel for simplicity.
 	// TheSuperHackers @feature xezon 24/09/2025 The Detail Combo Box now has a new options for "Very High".
@@ -1398,6 +1920,8 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	// show menu
 	layout->hide( FALSE );
 
+	initTouchOptions();
+
 	// set keyboard focus to main parent
 	NameKeyType parentID = TheNameKeyGenerator->nameToKey( "OptionsMenu.wnd:OptionsMenuParent" );
 	GameWindow *parent = TheWindowManager->winGetWindowFromId( nullptr, parentID );
@@ -1472,6 +1996,10 @@ void OptionsMenuUpdate( WindowLayout *layout, void *userData )
 WindowMsgHandledType OptionsMenuInput( GameWindow *window, UnsignedInt msg,
 																			 WindowMsgData mData1, WindowMsgData mData2 )
 {
+	// TheSuperHackers @feature ubuntu-touch 06/12/2026 On a touchscreen the page scrolls (see
+	// initTouchOptions): the wheel, and drags that started outside every control, arrive here.
+	if( s_touchOptions && handleTouchScrollInput( msg, mData1 ) )
+		return MSG_HANDLED;
 
 	switch( msg )
 	{
@@ -1595,6 +2123,10 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
 
+			// TheSuperHackers @feature ubuntu-touch 06/12/2026 the "<" and ">" buttons of the touch options
+			if( s_touchOptions && handleTouchStepperButton( control ) )
+				break;
+
 			if( controlID == buttonBack )
 			{
 				// go back one screen
@@ -1605,6 +2137,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 
 				comboBoxLANIP = nullptr;
 				comboBoxOnlineIP = nullptr;
+				forgetTouchOptions( TRUE );
 
 				if(GameSpyIsOverlayOpen(GSOVERLAY_OPTIONS))
 					GameSpyCloseOverlay(GSOVERLAY_OPTIONS);
@@ -1624,9 +2157,13 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 					delete pref;
 					pref = nullptr;
 				}
+#if !defined(_WIN32)
+				GgcTouchSettingsChanged();
+#endif
 
 				comboBoxLANIP = nullptr;
 				comboBoxOnlineIP = nullptr;
+				forgetTouchOptions( TRUE );
 
 				if(!TheGameLogic->isInGame() || TheGameLogic->isInShellGame())
 					destroyQuitMenu(); // if we're in a game, the change res then enter the same kind of game, we nee the quit menu to be gone.

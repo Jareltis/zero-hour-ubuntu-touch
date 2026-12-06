@@ -1106,7 +1106,25 @@ AsciiString GameState::portableMapPathToRealMapPath(const AsciiString& in) const
 		return AsciiString::TheEmptyString;
 	}
 
+#if defined(_WIN32) || defined(__APPLE__)
 	prefix.toLower();
+#else
+	// TheSuperHackers @bugfix ubuntu-touch 05/12/2026 On a case-sensitive file system the on-disk base
+	// directory must keep its case: a lower-cased ".../command and conquer generals zero hour data/save/x.map"
+	// names a directory that does not exist, and the case-sensitive isInSaveDirectory() check then
+	// rejected every save ("Error loading game"). Only the portable part is canonically lower case.
+	if (!portableIn.startsWithNoCase(PORTABLE_MAPS) && prefix.startsWith(containingBasePath))
+	{
+		AsciiString relative(prefix.str() + containingBasePath.getLength());
+		relative.toLower();
+		prefix = containingBasePath;
+		prefix.concat(relative);
+	}
+	else
+	{
+		prefix.toLower();
+	}
+#endif
 	return prefix;
 }
 

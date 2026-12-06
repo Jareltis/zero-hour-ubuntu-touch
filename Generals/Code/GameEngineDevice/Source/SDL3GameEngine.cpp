@@ -871,6 +871,9 @@ void SDL3GameEngine::handleWindowEvent(const SDL_WindowEvent &event)
 	}
 	else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
 	{
+		// TheSuperHackers @info ubuntu-touch 06/12/2026 Focus changes and resizes are rare: log them, they
+		// tell how the phone shell treats the window (app switching, status bar, fullscreen).
+		std::fprintf(stderr, "[ggc] window: focus gained\n");
 #if defined(__linux__)
 		GgcKeepDisplayOn(true);
 #endif
@@ -894,6 +897,7 @@ void SDL3GameEngine::handleWindowEvent(const SDL_WindowEvent &event)
 	}
 	else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
 	{
+		std::fprintf(stderr, "[ggc] window: focus lost\n");
 #if defined(__linux__)
 		// TheSuperHackers @bugfix ubuntu-touch 05/12/2026 A phone shell only stops a game that was
 		// switched away from, it does not close it: let the screen turn off again meanwhile.
@@ -942,6 +946,7 @@ void SDL3GameEngine::handleWindowEvent(const SDL_WindowEvent &event)
 	}
 	else if (event.type == SDL_EVENT_WINDOW_RESIZED)
 	{
+		std::fprintf(stderr, "[ggc] window: resized to %dx%d\n", event.data1, event.data2);
 		// data1/data2 carry the new window size in logical points, matching the units used by
 		// SDL_GetWindowSize() and the mouse mapping. Restart the settle timer so we only apply once
 		// the size stops changing.

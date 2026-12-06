@@ -2621,6 +2621,14 @@ void UploadSortedArrayLayer(const SortedTexturePage & page,
     // defined transparent texels.
     std::vector<uint8_t> region;
     DecodeSortedArrayMip(region, mips[0]);
+    // TheSuperHackers @bugfix ubuntu-touch 06/12/2026 The pages are RGBA8 (see
+    // BgfxSortedTextureArrayGetSlot); the decoded texels are BGRA, so swap blue and red.
+    for (size_t px = 0; px + 3 < region.size(); px += 4)
+    {
+        const uint8_t blue = region[px];
+        region[px] = region[px + 2];
+        region[px + 2] = blue;
+    }
     const bgfx::Memory * mem = bgfx::alloc(kSortedArrayPageDim * kSortedArrayPageDim * 4);
     std::memset(mem->data, 0, mem->size);
     for (unsigned row = 0; row < mips[0].Height; ++row)
@@ -2674,12 +2682,17 @@ int BgfxSortedTextureArrayGetSlot(TextureBaseClass * texture, int * outLayer, fl
         if (page < 0)
         {
             SortedTexturePage fresh;
+            // TheSuperHackers @bugfix ubuntu-touch 06/12/2026 RGBA8, not BGRA8: bgfx allocates
+            // texture arrays with glTexStorage3D, and on OpenGL ES with
+            // EXT_texture_format_BGRA8888 its BGRA8 internal format is the unsized GL_BGRA,
+            // which glTexStorage3D rejects. The page then has no storage and samples as
+            // opaque black: smoke and other merged sorted particles showed as dark squares.
             fresh.handle = bgfx::createTexture2D(
                 static_cast<uint16_t>(kSortedArrayPageDim),
                 static_cast<uint16_t>(kSortedArrayPageDim),
                 false,
                 kSortedArrayPageCapacity,
-                bgfx::TextureFormat::BGRA8,
+                bgfx::TextureFormat::RGBA8,
                 BGFX_TEXTURE_NONE);
             if (bgfx::isValid(fresh.handle))
             {

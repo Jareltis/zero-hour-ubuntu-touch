@@ -2,27 +2,32 @@
 # Make the click package from the staged build (build.sh). The package holds the program, its
 # libraries, the launcher script, the renderer settings and the licenses - and no game data.
 # Needs the "click" tool (setup-host.sh installs it).
-# Environment: GGC_WORK, GGC_BUILD_DIR, GGC_STAGE_DIR, GGC_FFMPEG_PREFIX as in build.sh;
+# Environment: GGC_GAME, GGC_WORK, GGC_BUILD_DIR, GGC_STAGE_DIR, GGC_FFMPEG_PREFIX as in build.sh;
 #              GGC_CLICK_OUT  where the .click file goes (default $GGC_WORK)
+# The package files are in ../click (Generals) or ../click-zh (Zero Hour); Bgfx.ini is shared.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
 WORK=${GGC_WORK:-$HOME/.cache/generals-ut}
-BLD=${GGC_BUILD_DIR:-$WORK/build-aarch64}
-STAGE=${GGC_STAGE_DIR:-$WORK/stage}
+case "${GGC_GAME:-generals}" in
+  generals) PROGRAM=generalsv;  CLICK="$HERE/../click";    SUFFIX="" ;;
+  zerohour) PROGRAM=generalszh; CLICK="$HERE/../click-zh"; SUFFIX="-zh" ;;
+  *) echo "GGC_GAME must be generals or zerohour"; exit 1 ;;
+esac
+BLD=${GGC_BUILD_DIR:-$WORK/build-aarch64$SUFFIX}
+STAGE=${GGC_STAGE_DIR:-$WORK/stage$SUFFIX}
 FFMPEG=${GGC_FFMPEG_PREFIX:-$WORK/ffmpeg-aarch64}
 OUT=${GGC_CLICK_OUT:-$WORK}
-CLICK="$HERE/../click"
-[ -x "$STAGE/generalsv" ] || { echo "nothing staged in $STAGE: run build.sh first"; exit 1; }
+[ -x "$STAGE/$PROGRAM" ] || { echo "nothing staged in $STAGE: run build.sh first"; exit 1; }
 
 NAME=$(sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' "$CLICK/manifest.json")
 ROOT="$WORK/click/$NAME"
 rm -rf "$WORK/click"; mkdir -p "$ROOT/libs" "$ROOT/licenses"
-cp "$CLICK/manifest.json" "$CLICK/generals.apparmor" "$CLICK/generals.desktop" "$CLICK/run.sh" \
-   "$CLICK/Bgfx.ini" "$CLICK/icon.png" "$ROOT/"
-cp "$STAGE/generalsv" "$ROOT/"
+cp "$CLICK/manifest.json" "$CLICK"/*.apparmor "$CLICK"/*.desktop "$CLICK/run.sh" "$CLICK/icon.png" "$ROOT/"
+cp "$HERE/../click/Bgfx.ini" "$ROOT/"
+cp "$STAGE/$PROGRAM" "$ROOT/"
 cp "$STAGE"/libs/* "$ROOT/libs/"
-chmod +x "$ROOT/run.sh" "$ROOT/generalsv"
+chmod +x "$ROOT/run.sh" "$ROOT/$PROGRAM"
 
 # licenses: the game's (GPL v3 with EA's additional terms) and those of every bundled component
 L="$ROOT/licenses"

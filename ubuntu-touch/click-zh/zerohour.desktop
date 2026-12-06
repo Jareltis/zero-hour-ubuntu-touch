@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Zero Hour (port)
+Comment=Unofficial port of the real-time strategy game expansion (needs your own game data)
+Exec=run.sh
+Icon=icon.png
+Terminal=false
+Type=Application
+X-Lomiri-Touch=true
+X-Lomiri-Supported-Orientations=landscape;invertedLandscape
+X-Ubuntu-Supported-Orientations=landscape;invertedLandscape
+X-Lomiri-Splash-Color=#000000
+X-Lomiri-Splash-Image=icon.png
+X-Lomiri-Splash-Show-Header=false

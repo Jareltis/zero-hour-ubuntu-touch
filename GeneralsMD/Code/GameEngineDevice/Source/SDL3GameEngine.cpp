@@ -9,6 +9,10 @@
 */
 
 #include "SDL3GameEngine.h"
+#include "SDL3Device/GameClient/SDL3CpuAffinity.h"
+#include "SDL3Device/GameClient/SDL3ScreenKeyboard.h"
+#include "SDL3Device/GameClient/SDL3TouchControls.h"
+#include "WW3D2/PresentRotation.h"
 
 #if defined(SAGE_USE_SDL3)
 
@@ -99,6 +103,7 @@ SDL3GameEngine::SDL3GameEngine() :
 
 SDL3GameEngine::~SDL3GameEngine()
 {
+	GgcScreenKeyboard::Shutdown();
 }
 
 void SDL3GameEngine::init()
@@ -205,9 +210,94 @@ static void requestApplicationQuit(GameEngine *engine)
 	}
 }
 
+// TheSuperHackers @feature ubuntu-touch 05/12/2026 Finger input goes through the touch controls,
+// which turn gestures into mouse input (see SDL3TouchControls.h).
+static void HandleTouchFingerEvent(const SDL_TouchFingerEvent &event)
+{
+	if (TheGlobalData != NULL && TheGlobalData->m_headless)
+	{
+		return;
+	}
+	TheSDL3TouchControls.handleFingerEvent(event, static_cast<SDL3Mouse *>(TheMouse));
+}
+
+// TheSuperHackers @bugfix ubuntu-touch 05/12/2026 Phone shells (Lomiri) can drop the fullscreen state
+// while they rotate the window into the app's orientation, leaving the status bar over the game (a
+// 2340x1017 window on a 2340x1080 screen). While the game runs fullscreen and the window does not fill
+// the display, ask for fullscreen again, a few times, some time apart. Desktops already fill it.
+#if defined(__linux__)
+extern void GgcInstallCrashHandler(); // SDL3Main.cpp
+extern void GgcKeepDisplayOn(bool keepOn); // SDL3Main.cpp
+#endif
+
+static void MaintainFullscreen(SDL_Window *window)
+{
+	static int s_attempts = 0;       // since the window last filled the display
+	static int s_totalAttempts = 0;  // for the whole run: a shell that never grants it is left alone
+	static Uint64 s_nextCheck = 0;
+	const int kMaxAttempts = 4;
+	const int kMaxTotalAttempts = 16;
+	if (window == NULL || TheDisplay == NULL || TheDisplay->getWindowed() || s_totalAttempts >= kMaxTotalAttempts)
+	{
+		return;
+	}
+	const Uint64 now = SDL_GetTicks();
+	// Only while the game is in front: a shell shows its panel over an app that is not focused
+	// (another app starting, the app switcher), and asking then only uses up the attempts. Coming
+	// back to the front starts a new round. Systems that never report focus are not held back.
+	static bool s_everFocused = false;
+	static bool s_wasFocused = false;
+	const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	if (focused && !s_wasFocused)
+	{
+		s_everFocused = true;
+		s_attempts = 0;
+		s_nextCheck = now + 1500;
+	}
+	s_wasFocused = focused;
+	if ((s_everFocused && !focused) || now < s_nextCheck)
+	{
+		return;
+	}
+	s_nextCheck = now + 1500;
+	int w = 0;
+	int h = 0;
+	SDL_GetWindowSize(window, &w, &h);
+	SDL_Rect bounds;
+	if (w <= 0 || h <= 0 || !SDL_GetDisplayBounds(SDL_GetDisplayForWindow(window), &bounds) || bounds.w <= 0 || bounds.h <= 0)
+	{
+		return;
+	}
+	// Compare long and short sides: the shell may present the window rotated relative to the output.
+	const int windowLong = (w > h) ? w : h;
+	const int windowShort = (w > h) ? h : w;
+	const int displayLong = (bounds.w > bounds.h) ? bounds.w : bounds.h;
+	const int displayShort = (bounds.w > bounds.h) ? bounds.h : bounds.w;
+	if (windowLong >= displayLong && windowShort >= displayShort)
+	{
+		// Filled. The next time the shell drops the fullscreen state (another rotation, coming
+		// back from another app) gets its own retries.
+		s_attempts = 0;
+		return;
+	}
+	if (s_attempts >= kMaxAttempts)
+	{
+		return;
+	}
+	++s_attempts;
+	++s_totalAttempts;
+	std::fprintf(stderr, "[ggc] window %dx%d does not fill the %dx%d display: requesting fullscreen again (%d/%d)\n",
+		w, h, bounds.w, bounds.h, s_attempts, kMaxAttempts);
+	SDL_SetWindowFullscreen(window, false);
+	SDL_SetWindowFullscreen(window, true);
+}
+
 void SDL3GameEngine::pollSDL3Events()
 {
 	updateTextInputState();
+	TheSDL3TouchControls.configure();
+	// the phone's on-screen keyboard: what was typed since the last frame, and whether it is still wanted
+	GgcScreenKeyboard::Update();
 
 	SDL_Event event;
 	while (SDL_PollEvent(&event))
@@ -249,10 +339,40 @@ void SDL3GameEngine::pollSDL3Events()
 				handleMouseWheelEvent(event.wheel);
 				break;
 
+			case SDL_EVENT_FINGER_DOWN:
+			case SDL_EVENT_FINGER_UP:
+			case SDL_EVENT_FINGER_MOTION:
+			case SDL_EVENT_FINGER_CANCELED:
+				HandleTouchFingerEvent(event.tfinger);
+				break;
+
 			default:
 				break;
 		}
 	}
+
+	if ((TheGlobalData == NULL || !TheGlobalData->m_headless) && TheMouse != NULL)
+	{
+		TheSDL3TouchControls.update(static_cast<SDL3Mouse *>(TheMouse));
+	}
+	if (TheGlobalData == NULL || !TheGlobalData->m_headless)
+	{
+		MaintainFullscreen(m_sdlWindow);
+	}
+#if defined(__linux__)
+	{
+		// Keep the crash report handler in place: GPU vendor libraries loaded with the renderer
+		// can replace signal handlers (see SDL3Main.cpp).
+		static UnsignedInt s_crashHandlerPoll = 0;
+		if ((s_crashHandlerPoll++ % 120) == 0)
+		{
+			GgcInstallCrashHandler();
+		}
+	}
+#endif
+	// Keep the main and the render thread on the fast cores of a big.LITTLE phone. It looks at the
+	// threads every two seconds and does nothing on CPUs with equal cores (see SDL3CpuAffinity.h).
+	GgcCpuAffinity::Update();
 
 	// TheSuperHackers @bugfix bobtista 08/06/2026 Sync the engine resolution only once the
 	// window size has been stable for a few polls; macOS fullscreen animates through
@@ -317,6 +437,9 @@ void SDL3GameEngine::applyPendingWindowResize()
 			}
 		}
 	}
+	// TheSuperHackers @feature ubuntu-touch 05/12/2026 The game resolution follows the logical
+	// (possibly rotated) window, see WW3D2/PresentRotation.h.
+	GgcPresentRotation::LogicalSize(actualW, actualH, actualW, actualH);
 	Int newWidth = actualW;
 	Int newHeight = actualH;
 
@@ -391,6 +514,7 @@ void SDL3GameEngine::applyPendingWindowResize()
 			TheShell->recreateWindowLayouts();
 		}
 	}
+#if RTS_ZEROHOUR
 	if (TheInGameUI != NULL)
 	{
 		// TheSuperHackers @bugfix bobtista 20/07/2026 Rebuild the whole in-game HUD for the new
@@ -398,6 +522,22 @@ void SDL3GameEngine::applyPendingWindowResize()
 		// that do not self-correct). Retail never changed resolution mid-match, so this path is new.
 		TheInGameUI->onResolutionChanged();
 	}
+#else
+	// TheSuperHackers @bugfix ubuntu-touch 05/12/2026 The base game has no mid-match HUD rebuild
+	// (InGameUI::onResolutionChanged is Zero Hour-only), but outside a match it can rebuild the
+	// control bar the way its options menu does after a resolution change. Phone shells resize the
+	// window while the game starts (rotation, status bar), after the control bar was first built.
+	if (TheInGameUI != NULL)
+	{
+		const Bool inRealGame =
+			(TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame());
+		if (!inRealGame)
+		{
+			TheInGameUI->recreateControlBar();
+			TheInGameUI->refreshCustomUiResources();
+		}
+	}
+#endif
 	if (TheTacticalView != NULL)
 	{
 		TheTacticalView->setDefaultView(
@@ -731,6 +871,12 @@ void SDL3GameEngine::handleWindowEvent(const SDL_WindowEvent &event)
 	}
 	else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
 	{
+		// TheSuperHackers @info ubuntu-touch 06/12/2026 Focus changes and resizes are rare: log them, they
+		// tell how the phone shell treats the window (app switching, status bar, fullscreen).
+		std::fprintf(stderr, "[ggc] window: focus gained\n");
+#if defined(__linux__)
+		GgcKeepDisplayOn(true);
+#endif
 		setIsActive(true);
 		if (TheKeyboard != NULL)
 		{
@@ -751,6 +897,12 @@ void SDL3GameEngine::handleWindowEvent(const SDL_WindowEvent &event)
 	}
 	else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
 	{
+		std::fprintf(stderr, "[ggc] window: focus lost\n");
+#if defined(__linux__)
+		// TheSuperHackers @bugfix ubuntu-touch 05/12/2026 A phone shell only stops a game that was
+		// switched away from, it does not close it: let the screen turn off again meanwhile.
+		GgcKeepDisplayOn(false);
+#endif
 		setIsActive(false);
 		if (TheKeyboard != NULL)
 		{
@@ -775,7 +927,14 @@ void SDL3GameEngine::handleWindowEvent(const SDL_WindowEvent &event)
 			// a harness or shortcut), in which case SDL never sends a motion event.
 			// Reconcile the engine's position with the real cursor; reading the
 			// live OS state makes this safe to repeat.
-			TheMouse->syncPositionToSystemCursor();
+			// TheSuperHackers @bugfix ubuntu-touch 05/12/2026 Not with touch controls: SDL gives
+			// the window mouse focus on the first touch, there is no system cursor to read, and
+			// this would throw the game cursor into a screen corner (where a captured cursor
+			// scrolls the map) right before the touch lands.
+			if (!SDL3TouchControls::IsEnabled())
+			{
+				TheMouse->syncPositionToSystemCursor();
+			}
 		}
 	}
 	else if (event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE)
@@ -787,6 +946,7 @@ void SDL3GameEngine::handleWindowEvent(const SDL_WindowEvent &event)
 	}
 	else if (event.type == SDL_EVENT_WINDOW_RESIZED)
 	{
+		std::fprintf(stderr, "[ggc] window: resized to %dx%d\n", event.data1, event.data2);
 		// data1/data2 carry the new window size in logical points, matching the units used by
 		// SDL_GetWindowSize() and the mouse mapping. Restart the settle timer so we only apply once
 		// the size stops changing.
@@ -923,6 +1083,7 @@ BOOL GGC_GetClientRect_SDL3(HWND hwnd, LPRECT rect)
 	{
 		int w = 0, h = 0;
 		SDL_GetWindowSize(TheSDL3Window, &w, &h);
+		GgcPresentRotation::LogicalSize(w, h, w, h);
 		rect->right = w;
 		rect->bottom = h;
 	}

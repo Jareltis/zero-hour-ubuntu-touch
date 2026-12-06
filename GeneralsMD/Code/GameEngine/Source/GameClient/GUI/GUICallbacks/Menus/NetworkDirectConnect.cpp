@@ -349,7 +349,8 @@ void NetworkDirectConnectInit( WindowLayout *layout, void *userData )
 
 			if (foundIP == FALSE) {
 				// The IP that we had no longer exists, we need to pick a new one.
-				IP = IPlist->getIP();
+				// TheSuperHackers @bugfix ubuntu-touch 06/12/2026 ... if there is one at all.
+				IP = IPlist ? IPlist->getIP() : 0;
 			}
 
 //			IP = IPlist->getIP();

@@ -3960,6 +3960,8 @@ struct PresentRotateState
     // submitted in a frame, and a frame that used up the transient vertex pool (the engine draws all
     // dynamic geometry from it) must still reach the screen.
     bgfx::VertexBufferHandle quad[3] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
+    // Full-swapchain quad of the opaque-alpha pass (SubmitOpaqueAlpha), used when this pass is off.
+    bgfx::VertexBufferHandle alphaQuad = BGFX_INVALID_HANDLE;
     int targetW = 0;
     int targetH = 0;
     int physicalW = 0;
@@ -4146,8 +4148,62 @@ static void SubmitPresentRotate()
     bgfx::setTransform(model);
     bgfx::setTexture(0, g_uniforms.sTex0, s_presentRotate.color, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
     bgfx::setVertexBuffer(0, quad);
-    bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+    // TheSuperHackers @bugfix ubuntu-touch 06/12/2026 Colour only: the target's alpha is whatever the
+    // blended effects, decals and UI left there, and a phone compositor (Lomiri) blends the window
+    // with the home screen by that alpha. The clear above leaves alpha at 1 (see SubmitOpaqueAlpha).
+    bgfx::setState(BGFX_STATE_WRITE_RGB);
     bgfx::submit(kBgfxPresentRotateView, s_presentRotate.program);
+}
+
+// TheSuperHackers @bugfix ubuntu-touch 06/12/2026 The swapchain has an alpha channel, and Wayland
+// compositors such as Lomiri blend a window with what is behind it by that alpha. Wherever the game
+// left alpha below 1 (alpha-blended effects: building construction, smoke, ground decals, UI text;
+// about a tenth of a frame) the home screen wallpaper showed through. With the present-rotate pass
+// the swapchain gets colour only and keeps the alpha of its clear (1); without that pass this one
+// writes alpha 1 over the whole swapchain and leaves the colour alone.
+const bgfx::ViewId kBgfxOpaqueAlphaView = 27; // after every other view, including kBgfxPresentRotateView
+static void SubmitOpaqueAlpha()
+{
+    if (PresentRotateActive() && bgfx::isValid(s_presentRotate.fb))
+    {
+        return;
+    }
+    if (!bgfx::isValid(s_presentRotate.program) || !bgfx::isValid(g_uniforms.sTex0)
+        || !bgfx::isValid(g_device.defaultWhiteTexture))
+    {
+        return;
+    }
+    const int pw = PhysicalSwapWidth();
+    const int ph = PhysicalSwapHeight();
+    if (pw <= 0 || ph <= 0)
+    {
+        return;
+    }
+    if (!bgfx::isValid(s_presentRotate.alphaQuad))
+    {
+        struct QuadVertex { float x, y, z, u, v; };
+        const QuadVertex verts[6] = {
+            { -1.0f,  1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f,  1.0f, 0.0f, 1.0f, 0.0f }, { -1.0f, -1.0f, 0.0f, 0.0f, 1.0f },
+            {  1.0f,  1.0f, 0.0f, 1.0f, 0.0f }, { 1.0f, -1.0f, 0.0f, 1.0f, 1.0f }, { -1.0f, -1.0f, 0.0f, 0.0f, 1.0f },
+        };
+        s_presentRotate.alphaQuad = bgfx::createVertexBuffer(bgfx::copy(verts, sizeof(verts)), s_presentRotate.layout);
+        if (!bgfx::isValid(s_presentRotate.alphaQuad))
+        {
+            return;
+        }
+    }
+    float identity[16];
+    IdentityMatrix(identity);
+    bgfx::setViewFrameBuffer(kBgfxOpaqueAlphaView, BGFX_INVALID_HANDLE);
+    bgfx::setViewRect(kBgfxOpaqueAlphaView, 0, 0, static_cast<uint16_t>(pw), static_cast<uint16_t>(ph));
+    bgfx::setViewTransform(kBgfxOpaqueAlphaView, identity, identity);
+    bgfx::setViewClear(kBgfxOpaqueAlphaView, BGFX_CLEAR_NONE);
+    bgfx::setTransform(identity);
+    // fs_copy of the 1x1 white texture: (1,1,1,1), of which only the alpha is written.
+    bgfx::setTexture(0, g_uniforms.sTex0, g_device.defaultWhiteTexture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    bgfx::setVertexBuffer(0, s_presentRotate.alphaQuad);
+    bgfx::setState(BGFX_STATE_WRITE_A);
+    bgfx::submit(kBgfxOpaqueAlphaView, s_presentRotate.program);
 }
 
 static void ApplySceneFramebufferToViews()
@@ -5158,6 +5214,7 @@ void BgfxBackend::Shutdown()
         {
             DestroyBgfxHandle(quad);
         }
+        DestroyBgfxHandle(s_presentRotate.alphaQuad);
         DestroyPresentRotateTarget();
         DestroyBgfxHandle(g_device.sceneDepthProgram);
         DestroyBgfxHandle(g_device.shadowCasterProgram);
@@ -6586,6 +6643,7 @@ void BgfxBackend::End_Scene(bool /*flip_frame*/)
         g_timing.t2_pre_frame = QueryNow();
     }
     SubmitPresentRotate();
+    SubmitOpaqueAlpha();
     if (GgcStartupTrace::Enabled())
     {
         // the first frames and any long one during the first minute (GGC_STARTUP_TRACE)

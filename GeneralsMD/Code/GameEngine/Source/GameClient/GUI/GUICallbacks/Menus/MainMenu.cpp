@@ -518,6 +518,44 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonChinaRecentSave = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonChinaRecentSaveID );
 	buttonChinaLoadGame = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonChinaLoadGameID );
 
+#if !defined(_WIN32)
+	// TheSuperHackers @bugfix ubuntu-touch 05/12/2026 The 2025 Steam release patches MainMenu.wnd
+	// (PatchWindow.big) with a "Custom Mission" button that only its own executable implements; here
+	// it would be a dead button labelled "MISSING: 'GUI:CustomMission'". Retire it and restore the
+	// original layout: a new id makes the window transitions that name it skip it (see
+	// TransitionWindow::init), Back moves up into its slot and the solo menu frame shrinks back.
+	{
+		GameWindow *customMission = TheWindowManager->winGetWindowFromId( parentMainMenu,
+			TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonCustomMission" ) );
+		GameWindow *singleBack = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonSingleBackID );
+		GameWindow *singleBorder = TheWindowManager->winGetWindowFromId( parentMainMenu,
+			TheNameKeyGenerator->nameToKey( "MainMenu.wnd:MapBorder" ) );
+		if( customMission != nullptr )
+		{
+			customMission->winSetWindowId( TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonCustomMissionUnsupported" ) );
+			customMission->winHide( TRUE );
+			customMission->winEnable( FALSE );
+			if( singleBack != nullptr && singleBack->winGetParent() == customMission->winGetParent() )
+			{
+				Int customX = 0, customY = 0, backX = 0, backY = 0;
+				customMission->winGetPosition( &customX, &customY );
+				singleBack->winGetPosition( &backX, &backY );
+				const Int shift = backY - customY;
+				if( shift > 0 )
+				{
+					singleBack->winSetPosition( backX, customY );
+					if( singleBorder != nullptr && singleBack->winGetParent() == singleBorder )
+					{
+						Int borderW = 0, borderH = 0;
+						singleBorder->winGetSize( &borderW, &borderH );
+						singleBorder->winSetSize( borderW, borderH - shift );
+					}
+				}
+			}
+		}
+	}
+#endif
+
 	dropDownWindows[DROPDOWN_SINGLE] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( "MainMenu.wnd:MapBorder" ));
 	dropDownWindows[DROPDOWN_MULTIPLAYER] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( "MainMenu.wnd:MapBorder1" ) );
 	dropDownWindows[DROPDOWN_MAIN] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( "MainMenu.wnd:MapBorder2" ) );

@@ -43,6 +43,7 @@
 #include "GameClient/ClientInstance.h"
 #include "GgcRuntimeFlags.h"
 #include "SDL3GameEngine.h"
+#include "WW3D2/GgcStartupTrace.h"
 #if defined(_WIN32) && defined(RTS_ENABLE_CRASHDUMP)
 #include "MiniDumper/MiniDumper.h"
 #endif
@@ -123,6 +124,144 @@ void *TheSDL3MetalLayer = NULL;
 
 extern Int GameMain();
 
+#if defined(__linux__)
+#include <dlfcn.h>
+// TheSuperHackers @feature ubuntu-touch 05/12/2026 Keep the display on while the game is in front.
+// Phone shells blank the screen and suspend after a short idle time; a game that is only being
+// watched (cutscenes, a long build queue) must not be put to sleep. On Ubuntu Touch the power
+// daemon (repowerd) exposes com.canonical.Unity.Screen.keepDisplayOn on the system bus. A request
+// lives as long as our bus connection, i.e. as long as the process, and a game the user switched
+// away from is only stopped by the shell, not closed: it would keep the screen lit for good. So the
+// request is dropped when the window loses focus and made again when the focus returns (the SDL3
+// event loop calls GgcKeepDisplayOn). libdbus is loaded at run time, so desktops without it (or
+// without the service) simply skip this. GGC_KEEP_SCREEN_ON=0 disables it.
+namespace
+{
+	struct GgcDBusErrorStorage { const char *name; const char *message; unsigned int bits; void *padding; char spare[32]; };
+	typedef void (*GgcDBusErrorFn)(void *);
+	typedef void *(*GgcDBusBusGetFn)(int, void *);
+	typedef void *(*GgcDBusNewCallFn)(const char *, const char *, const char *, const char *);
+	typedef void *(*GgcDBusSendBlockFn)(void *, void *, int, void *);
+	typedef unsigned int (*GgcDBusGetArgsFn)(void *, void *, int, ...);
+	typedef unsigned int (*GgcDBusAppendArgsFn)(void *, int, ...);
+	typedef void (*GgcDBusUnrefFn)(void *);
+
+	struct GgcScreenKeeper
+	{
+		int state;                      // 0 = not set up yet, 1 = ready, -1 = unavailable
+		bool held;                      // a keepDisplayOn request of ours is active
+		int cookie;                     // its id, for removeDisplayOnRequest
+		void *connection;               // shared system bus connection, open for the whole run
+		GgcDBusErrorFn errorInit;
+		GgcDBusErrorFn errorFree;
+		GgcDBusNewCallFn newCall;
+		GgcDBusSendBlockFn sendBlock;
+		GgcDBusGetArgsFn getArgs;
+		GgcDBusAppendArgsFn appendArgs;
+		GgcDBusUnrefFn messageUnref;
+	};
+	GgcScreenKeeper s_screenKeeper;
+
+	bool GgcScreenKeeperSetup()
+	{
+		GgcScreenKeeper &keeper = s_screenKeeper;
+		if (keeper.state != 0)
+		{
+			return keeper.state > 0;
+		}
+		keeper.state = -1;
+		const char *flag = getenv("GGC_KEEP_SCREEN_ON");
+		if (flag != NULL && atoi(flag) == 0)
+		{
+			return false;
+		}
+		void *lib = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
+		if (lib == NULL)
+		{
+			return false;
+		}
+		keeper.errorInit = (GgcDBusErrorFn)dlsym(lib, "dbus_error_init");
+		keeper.errorFree = (GgcDBusErrorFn)dlsym(lib, "dbus_error_free");
+		GgcDBusBusGetFn busGet = (GgcDBusBusGetFn)dlsym(lib, "dbus_bus_get");
+		keeper.newCall = (GgcDBusNewCallFn)dlsym(lib, "dbus_message_new_method_call");
+		keeper.sendBlock = (GgcDBusSendBlockFn)dlsym(lib, "dbus_connection_send_with_reply_and_block");
+		keeper.getArgs = (GgcDBusGetArgsFn)dlsym(lib, "dbus_message_get_args");
+		keeper.appendArgs = (GgcDBusAppendArgsFn)dlsym(lib, "dbus_message_append_args");
+		keeper.messageUnref = (GgcDBusUnrefFn)dlsym(lib, "dbus_message_unref");
+		if (!keeper.errorInit || !keeper.errorFree || !busGet || !keeper.newCall || !keeper.sendBlock
+			|| !keeper.getArgs || !keeper.appendArgs || !keeper.messageUnref)
+		{
+			return false;
+		}
+		GgcDBusErrorStorage error;
+		keeper.errorInit(&error);
+		keeper.connection = busGet(1 /* DBUS_BUS_SYSTEM */, &error);
+		keeper.errorFree(&error);
+		if (keeper.connection == NULL)
+		{
+			return false;
+		}
+		keeper.state = 1;
+		return true;
+	}
+}
+
+// Ask the shell to keep the display on (true) or drop that request again (false). Cheap to call
+// with the state it already has.
+void GgcKeepDisplayOn(bool keepOn)
+{
+	GgcScreenKeeper &keeper = s_screenKeeper;
+	if (!GgcScreenKeeperSetup() || keepOn == keeper.held)
+	{
+		return;
+	}
+	void *call = keeper.newCall("com.canonical.Unity.Screen", "/com/canonical/Unity/Screen",
+		"com.canonical.Unity.Screen", keepOn ? "keepDisplayOn" : "removeDisplayOnRequest");
+	if (call == NULL)
+	{
+		return;
+	}
+	if (!keepOn)
+	{
+		int cookie = keeper.cookie;
+		if (!keeper.appendArgs(call, 'i' /* DBUS_TYPE_INT32 */, &cookie, 0 /* DBUS_TYPE_INVALID */))
+		{
+			keeper.messageUnref(call);
+			return;
+		}
+	}
+	GgcDBusErrorStorage error;
+	keeper.errorInit(&error);
+	void *reply = keeper.sendBlock(keeper.connection, call, 1500, &error);
+	keeper.messageUnref(call);
+	if (reply == NULL)
+	{
+		GGC_TRACE("%s failed: %s", keepOn ? "keepDisplayOn" : "removeDisplayOnRequest",
+			error.message != NULL ? error.message : "no reply");
+		keeper.errorFree(&error);
+		if (keepOn)
+		{
+			keeper.state = -1; // no such service here (a desktop): do not ask again
+		}
+		else
+		{
+			keeper.held = false; // whatever the service made of it, this id is not ours to drop twice
+		}
+		return;
+	}
+	if (keepOn)
+	{
+		int cookie = 0;
+		keeper.getArgs(reply, &error, 'i' /* DBUS_TYPE_INT32 */, &cookie, 0 /* DBUS_TYPE_INVALID */);
+		keeper.cookie = cookie;
+	}
+	keeper.held = keepOn;
+	keeper.messageUnref(reply);
+	keeper.errorFree(&error);
+	std::fprintf(stderr, "[ggc] display: %s (request %d)\n", keepOn ? "kept on while the game is in front" : "allowed to turn off again", keeper.cookie);
+}
+#endif
+
 #if defined(_WIN32) && defined(RTS_ENABLE_CRASHDUMP)
 // TheSuperHackers @bugfix bobtista 15/08/2026 The SDL3 entry point replaces WinMain on Windows
 // (see the /ENTRY:mainCRTStartup link option), so the exception filter and minidump setup that
@@ -140,6 +279,155 @@ static LONG WINAPI SDL3UnhandledExceptionFilter( struct _EXCEPTION_POINTERS *e_i
 }
 #endif
 
+#if defined(__linux__)
+#include <execinfo.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
+#include <unistd.h>
+#include <cstring>
+
+// TheSuperHackers @feature ubuntu-touch 05/12/2026 Crash report for Linux builds. A phone has no
+// debugger at hand, so on a fatal signal print the faulting address and a backtrace to stderr (the
+// launcher's log). Each frame is printed as module+offset, which resolves on the build machine with
+// addr2line against the unstripped executable. GGC_CRASH_HANDLER=0 disables it.
+static void GgcWriteCrashFrame(const char *label, void *address)
+{
+	char line[640];
+	Dl_info info;
+	int length = 0;
+	if (address != NULL && dladdr(address, &info) != 0 && info.dli_fname != NULL)
+	{
+		const unsigned long offset = (unsigned long)((char *)address - (char *)info.dli_fbase);
+		if (info.dli_sname != NULL)
+		{
+			length = snprintf(line, sizeof(line), "[ggc]   %s %p %s+0x%lx (%s+0x%lx)\n", label, address,
+				info.dli_fname, offset, info.dli_sname, (unsigned long)((char *)address - (char *)info.dli_saddr));
+		}
+		else
+		{
+			length = snprintf(line, sizeof(line), "[ggc]   %s %p %s+0x%lx\n", label, address, info.dli_fname, offset);
+		}
+	}
+	else
+	{
+		length = snprintf(line, sizeof(line), "[ggc]   %s %p\n", label, address);
+	}
+	if (length > 0)
+	{
+		if (length > (int)sizeof(line) - 1)
+		{
+			length = (int)sizeof(line) - 1;
+		}
+		(void)!write(STDERR_FILENO, line, (size_t)length);
+	}
+}
+
+static void GgcCrashHandler(int sig, siginfo_t *info, void *context)
+{
+	// One report at a time. A fault inside the report itself ends the process at once. Another
+	// thread that faults while the report is being written (they often go down together) waits:
+	// the process dies when the first report is complete, or by the alarm below.
+	static volatile int s_reportingThread = 0;
+	const int thread = (int)syscall(SYS_gettid);
+	const int owner = __sync_val_compare_and_swap(&s_reportingThread, 0, thread);
+	if (owner == thread)
+	{
+		_exit(128 + sig);
+	}
+	if (owner != 0)
+	{
+		for (;;)
+		{
+			pause();
+		}
+	}
+	// The report below is not async-signal-safe (it may wait on a lock the crashed code held):
+	// never let that turn a crash into a frozen app.
+	alarm(5);
+
+	char line[256];
+	int length = snprintf(line, sizeof(line), "\n[ggc] CRASH: signal %d (%s), fault address %p\n",
+		sig, strsignal(sig), info != NULL ? info->si_addr : NULL);
+	if (length > 0)
+	{
+		if (length > (int)sizeof(line) - 1)
+		{
+			length = (int)sizeof(line) - 1;
+		}
+		(void)!write(STDERR_FILENO, line, (size_t)length);
+	}
+
+	ucontext_t *uc = (ucontext_t *)context;
+	if (uc != NULL)
+	{
+#if defined(__aarch64__)
+		GgcWriteCrashFrame("pc", (void *)uc->uc_mcontext.pc);
+		GgcWriteCrashFrame("lr", (void *)uc->uc_mcontext.regs[30]);
+#elif defined(__x86_64__)
+		GgcWriteCrashFrame("pc", (void *)uc->uc_mcontext.gregs[REG_RIP]);
+#endif
+	}
+
+	void *frames[64];
+	const int count = backtrace(frames, 64);
+	for (int i = 0; i < count; ++i)
+	{
+		char label[16];
+		snprintf(label, sizeof(label), "#%d", i);
+		GgcWriteCrashFrame(label, frames[i]);
+	}
+	const char *done = "[ggc] end of crash report\n";
+	(void)!write(STDERR_FILENO, done, strlen(done));
+
+	// Die with the original signal so the shell and the launcher still see a crash.
+	signal(sig, SIG_DFL);
+	raise(sig);
+}
+
+// Also called from the engine loop: vendor GPU libraries loaded later may install their own handlers.
+void GgcInstallCrashHandler()
+{
+	static int s_enabled = -1;
+	if (s_enabled < 0)
+	{
+		const char *flag = getenv("GGC_CRASH_HANDLER");
+		s_enabled = (flag != NULL && atoi(flag) == 0) ? 0 : 1;
+		if (s_enabled)
+		{
+			// Alternate stack, so a stack overflow on the main thread is still reported.
+			static char s_stack[64 * 1024];
+			stack_t altStack;
+			memset(&altStack, 0, sizeof(altStack));
+			altStack.ss_sp = s_stack;
+			altStack.ss_size = sizeof(s_stack);
+			sigaltstack(&altStack, NULL);
+		}
+	}
+	if (!s_enabled)
+	{
+		return;
+	}
+	const int signals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+	for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
+	{
+		struct sigaction current;
+		memset(&current, 0, sizeof(current));
+		if (sigaction(signals[i], NULL, &current) == 0 && (current.sa_flags & SA_SIGINFO) != 0
+			&& current.sa_sigaction == GgcCrashHandler)
+		{
+			continue;
+		}
+		struct sigaction action;
+		memset(&action, 0, sizeof(action));
+		action.sa_sigaction = GgcCrashHandler;
+		action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+		sigemptyset(&action.sa_mask);
+		sigaction(signals[i], &action, NULL);
+	}
+}
+#endif
+
 int main(int argc, char **argv)
 {
 #if !defined(_WIN32)
@@ -150,6 +438,11 @@ int main(int argc, char **argv)
 	GgcFlags::DumpTableIfRequested();
 
 	GGC_TRACE("main entered argc=%d", argc);
+	GgcStartupTrace::Log("main: start");
+
+#if defined(__linux__)
+	GgcInstallCrashHandler();
+#endif
 
 #if defined(_WIN32) && defined(RTS_ENABLE_CRASHDUMP)
 	SetUnhandledExceptionFilter( SDL3UnhandledExceptionFilter );
@@ -323,6 +616,7 @@ int main(int argc, char **argv)
 	}
 #endif
 	GGC_TRACE("SDL_CreateWindow OK window=%p", (void*)TheSDL3Window);
+	GgcStartupTrace::Log("main: window created");
 
 	// TheSuperHackers @feature bobtista 08/06/2026 Enforce a minimum content size so a drag
 	// cannot shrink the window below what the fixed-resolution UI can lay out. SDL_SetWindowAspectRatio
@@ -330,6 +624,13 @@ int main(int argc, char **argv)
 	SDL_SetWindowMinimumSize(TheSDL3Window, kMinWindowWidth, kMinWindowHeight);
 
 	ApplicationHWnd = (HWND)TheSDL3Window;
+
+#if defined(__linux__)
+	if (!wantHeadless)
+	{
+		GgcKeepDisplayOn(true);
+	}
+#endif
 
 #if defined(__APPLE__)
 	// TheSuperHackers @bugfix bobtista 30/04/2026 Use SDL3's official
@@ -428,6 +729,7 @@ int main(int argc, char **argv)
 	if (rts::ClientInstance::initialize())
 	{
 		GGC_TRACE("calling GameMain");
+		GgcStartupTrace::Log("main: engine starts");
 		result = GameMain();
 		GGC_TRACE("GameMain returned result=%d", result);
 	}
