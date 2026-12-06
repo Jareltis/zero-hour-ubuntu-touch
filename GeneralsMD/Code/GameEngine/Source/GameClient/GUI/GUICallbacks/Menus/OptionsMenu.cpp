@@ -265,6 +265,7 @@ static Bool s_scrollLocked = FALSE; ///< the advanced display options are open o
 static Bool s_scrollDragging = FALSE;
 static Int s_scrollDragStartY = 0;
 static Int s_scrollDragStartOffset = 0;
+static Color s_scrollColor = GameMakeColor( 255, 190, 1, 255 ); ///< the bar's colour: that of the menu's own lines
 static const Int kTouchScrollWheelStep = 40; ///< display pixels per wheel notch: the touch layer sends one per 40 pixels of finger travel
 
 static void setTouchStepperIndex( TouchStepper &stepper, Int index )
@@ -475,9 +476,11 @@ static void touchScrollBackgroundDraw( GameWindow *window, WinInstanceData *inst
 	if( thumbHeight < 3 * barWidth )
 		thumbHeight = 3 * barWidth;
 	const Int thumbY = trackTop + ( trackHeight - thumbHeight ) * s_scrollOffset / s_scrollMax;
-	// the gold of the menu's headings and lines
-	TheDisplay->drawFillRect( barX, trackTop, barWidth, trackHeight, GameMakeColor( 255, 190, 1, 45 ) );
-	TheDisplay->drawFillRect( barX, thumbY, barWidth, thumbHeight, GameMakeColor( 255, 190, 1, 220 ) );
+	// the colour of the menu's own lines (Zero Hour: blue; the track fainter than the thumb)
+	UnsignedByte red, green, blue, alpha;
+	GameGetColorComponents( s_scrollColor, &red, &green, &blue, &alpha );
+	TheDisplay->drawFillRect( barX, trackTop, barWidth, trackHeight, GameMakeColor( red, green, blue, 70 ) );
+	TheDisplay->drawFillRect( barX, thumbY, barWidth, thumbHeight, GameMakeColor( red, green, blue, 255 ) );
 }
 
 // Mouse wheel and drags that no control of the menu took: they scroll the page
@@ -702,6 +705,16 @@ static void initTouchOptions()
 		s_scrollBackground = page->winGetParent();
 		s_scrollBackgroundDraw = s_scrollBackground->winGetDrawFunc();
 		s_scrollBackground->winSetDrawFunc( touchScrollBackgroundDraw );
+		// TheSuperHackers @bugfix ubuntu-touch 06/12/2026 The bar takes the colour of the menu's lines from
+		// the layout (Zero Hour draws them blue, 47 55 168), not the gold of the Generals menu.
+		s_scrollColor = GameMakeColor( 255, 190, 1, 255 );
+		if( GameWindow *line = findTouchWindow( "OptionsMenu.wnd:Line" ) )
+		{
+			UnsignedByte red, green, blue, alpha;
+			GameGetColorComponents( line->winGetEnabledBorderColor( 0 ), &red, &green, &blue, &alpha );
+			if( alpha > 0 )
+				s_scrollColor = GameMakeColor( red, green, blue, 255 );
+		}
 	}
 }
 
