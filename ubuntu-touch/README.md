@@ -1,8 +1,8 @@
 # Generals and Zero Hour on Ubuntu Touch (unofficial port)
 
 A port of the real-time strategy game *Generals* (2003) and of its expansion *Zero Hour* to phones
-running Ubuntu Touch: two separate apps, built from the same source tree. It is built from the source code that Electronic Arts released under the GPL in 2025,
-through the community projects [TheSuperHackers/GeneralsGameCode](https://github.com/TheSuperHackers/GeneralsGameCode)
+running Ubuntu Touch: two separate apps, built from the same source tree. It is built from the
+source code that Electronic Arts released under the GPL in 2025, through the community projects [TheSuperHackers/GeneralsGameCode](https://github.com/TheSuperHackers/GeneralsGameCode)
 and [bobtista/GeneralsGameCode](https://github.com/bobtista/GeneralsGameCode) (Linux support with the
 bgfx renderer, SDL3, OpenAL and FFmpeg). The port starts from commit `36bcb4a` of the latter; the Git
 history of these projects is part of this repository.
@@ -85,8 +85,11 @@ the Steam version); the port reads its data files.
 
    The program files of the game (`*.exe`, `*.dll`) are not needed.
 2. **The port.** Put the click package (from a release, or built as described below) into the
-   phone's `Downloads` folder and install it in the Terminal app. Ubuntu Touch 24.04 has no `pkcon`;
-   this asks the system's click installer directly:
+   phone's `Downloads` folder and install it in the Terminal app. The Generals package is released
+   with the port of the base game,
+   [generals-ubuntu-touch](https://github.com/Jareltis/generals-ubuntu-touch/releases); the Zero Hour
+   package with this repository. Ubuntu Touch 24.04 has no `pkcon`; this asks the system's click
+   installer directly:
 
    ```sh
    gdbus call --system --dest com.lomiri.click --object-path /com/lomiri/click \

@@ -83,8 +83,10 @@ English version: [README.md](README.md).
 
    Программные файлы игры (`*.exe`, `*.dll`) не нужны.
 2. **Порт.** Положите click-пакет (из релиза или собранный по инструкции ниже) в папку `Downloads`
-   телефона и установите его в «Терминале». В Ubuntu Touch 24.04 нет `pkcon`, поэтому команда
-   обращается к системному установщику click-пакетов напрямую:
+   телефона и установите его в «Терминале». Пакет Generals выходит вместе с портом базовой игры,
+   [generals-ubuntu-touch](https://github.com/Jareltis/generals-ubuntu-touch/releases), пакет Zero Hour —
+   в этом репозитории. В Ubuntu Touch 24.04 нет `pkcon`, поэтому команда обращается к системному
+   установщику click-пакетов напрямую:
 
    ```sh
    gdbus call --system --dest com.lomiri.click --object-path /com/lomiri/click \
